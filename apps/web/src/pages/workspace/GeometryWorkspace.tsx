@@ -298,27 +298,45 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
   const sweepTimerRef = useRef<any>(null);
   const splitTimerRef = useRef<any>(null);
 
-  // Compute live 3D cutting plane and cross section mathematically
+  // Compute live 3D cutting plane and cross section mathematically (works on ALL presets & custom solids)
   const { computedCuttingPlane, computedCrossSectionVertices, computedCrossSectionArea } = React.useMemo(() => {
     if (!isCuttingActive) {
       return { computedCuttingPlane: null, computedCrossSectionVertices: [], computedCrossSectionArea: 0 };
     }
     try {
       let plane: Plane3D;
-      const h = currentPolyhedron.calculateHeight() || 4.5;
+      const bounds = currentPolyhedron.getBoundsY ? currentPolyhedron.getBoundsY() : { minY: 0, maxY: 4.5, height: 4.5 };
+      const h = bounds.height > 0.1 ? bounds.height : 4.5;
+      const clampedRatio = Math.max(0.08, Math.min(0.92, sliceHeightRatio));
 
       if (slicingMode === 'parallel_base') {
-        const y = Math.max(0.1, Math.min(h - 0.1, sliceHeightRatio * h));
+        const y = bounds.minY + clampedRatio * h;
         const pt = new Point3D('pt_cut', 'P', 0, y, 0);
         const norm = new Vector3(0, 1, 0);
         plane = new Plane3D('plane_slice', 'α', pt, norm);
       } else if (slicingMode === 'three_points') {
-        const sVertex = currentPolyhedron.vertices.get('S') || currentPolyhedron.vertices.get('p_S') || Array.from(currentPolyhedron.vertices.values())[0];
-        const baseVerts = Array.from(currentPolyhedron.vertices.values()).filter((v) => v.id !== sVertex?.id);
-        const A = baseVerts[0]?.point || new Point3D('A', 'A', -2, 0, -2);
-        const B = baseVerts[1]?.point || new Point3D('B', 'B', 2, 0, -2);
-        const C = baseVerts[2]?.point || new Point3D('C', 'C', 2, 0, 2);
-        const S = sVertex?.point || new Point3D('S', 'S', 0, 4.5, 0);
+        const allVerts = Array.from(currentPolyhedron.vertices.values()).map((v) => v.point);
+        const sortedDescY = [...allVerts].sort((a, b) => b.y - a.y);
+        const S = currentPolyhedron.vertices.get('S')?.point || currentPolyhedron.vertices.get('p_S')?.point || sortedDescY[0] || new Point3D('S', 'S', 0, 4.5, 0);
+        const lowerPool = sortedDescY.filter((p) => p.id !== S.id);
+
+        // Pick 3 non-collinear anchor points lower than S
+        let A = lowerPool[lowerPool.length - 1] || new Point3D('A', 'A', -2, 0, -2);
+        let B = lowerPool[Math.max(0, lowerPool.length - 2)] || new Point3D('B', 'B', 2, 0, -2);
+        let C = lowerPool[Math.max(0, lowerPool.length - 3)] || new Point3D('C', 'C', 2, 0, 2);
+
+        for (let i = 0; i < lowerPool.length; i++) {
+          for (let j = i + 1; j < lowerPool.length; j++) {
+            for (let k = j + 1; k < lowerPool.length; k++) {
+              const p1 = lowerPool[i], p2 = lowerPool[j], p3 = lowerPool[k];
+              const crossMag = p2.position.subtract(p1.position).cross(p3.position.subtract(p1.position)).magnitude();
+              if (crossMag > 0.25) {
+                A = p1; B = p2; C = p3;
+                i = lowerPool.length; j = lowerPool.length; break;
+              }
+            }
+          }
+        }
 
         const M = new Point3D(
           'M',
@@ -346,7 +364,7 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
       } else {
         const rad = (sliceTiltAngle * Math.PI) / 180;
         const norm = new Vector3(0, Math.cos(rad), Math.sin(rad)).normalize();
-        const pt = new Point3D('pt_cut', 'P', 0, sliceHeightRatio * h, 0);
+        const pt = new Point3D('pt_cut', 'P', 0, bounds.minY + clampedRatio * h, 0);
         plane = new Plane3D('plane_slice_tilted', 'α', pt, norm);
       }
 
@@ -1625,7 +1643,7 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
             polyhedron={currentPolyhedron}
             unfoldFactor={externalUnfoldFactor !== undefined ? externalUnfoldFactor : unfoldFactor}
             explodeFactor={externalExplodeFactor !== undefined ? externalExplodeFactor : explodeFactor}
-            rootFaceId="face_base"
+            rootFaceId={currentPolyhedron.resolveRootFaceId ? currentPolyhedron.resolveRootFaceId('face_base') : 'face_base'}
             cuttingPlane={externalCuttingPlane || (isCuttingActive ? computedCuttingPlane : null)}
             crossSectionVertices={externalCrossSectionVertices && externalCrossSectionVertices.length > 0 ? externalCrossSectionVertices : (isCuttingActive ? computedCrossSectionVertices : [])}
             splitSeparation={externalSplitSeparation && externalSplitSeparation > 0 ? externalSplitSeparation : (isCuttingActive ? splitSeparation : 0)}

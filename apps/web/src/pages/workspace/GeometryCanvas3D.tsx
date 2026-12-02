@@ -12,6 +12,116 @@ import { Dot } from 'lucide-react';
 
 export type CameraPreset = 'standard' | 'front' | 'top' | 'left' | 'right' | 'isometric';
 
+function clipPolygonByPlane(
+  pts: THREE.Vector3[],
+  plane: Plane3D,
+  keepUpper: boolean
+): THREE.Vector3[] {
+  if (pts.length < 3) return [];
+  const evalDist = (v: THREE.Vector3) =>
+    plane.normal.x * v.x + plane.normal.y * v.y + plane.normal.z * v.z + plane.d;
+  const isInside = (d: number) => (keepUpper ? d >= -1e-4 : d <= 1e-4);
+
+  const output: THREE.Vector3[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const curr = pts[i];
+    const next = pts[(i + 1) % pts.length];
+    const dCurr = evalDist(curr);
+    const dNext = evalDist(next);
+    const inCurr = isInside(dCurr);
+    const inNext = isInside(dNext);
+
+    if (inCurr && inNext) {
+      output.push(next.clone());
+    } else if (inCurr && !inNext) {
+      const denom = dCurr - dNext;
+      if (Math.abs(denom) > 1e-7) {
+        const t = dCurr / denom;
+        output.push(curr.clone().lerp(next, t));
+      }
+    } else if (!inCurr && inNext) {
+      const denom = dCurr - dNext;
+      if (Math.abs(denom) > 1e-7) {
+        const t = dCurr / denom;
+        output.push(curr.clone().lerp(next, t));
+      }
+      output.push(next.clone());
+    }
+  }
+
+  const deduped: THREE.Vector3[] = [];
+  for (const p of output) {
+    if (deduped.length === 0 || deduped[deduped.length - 1].distanceTo(p) > 1e-4) {
+      deduped.push(p);
+    }
+  }
+  if (deduped.length > 2 && deduped[0].distanceTo(deduped[deduped.length - 1]) <= 1e-4) {
+    deduped.pop();
+  }
+  return deduped;
+}
+
+function createCrystalFaceMesh(
+  pts: THREE.Vector3[],
+  colorHex: number,
+  opacity: number,
+  userData: Record<string, any>
+): THREE.Mesh | null {
+  if (pts.length < 3) return null;
+  const vertices: number[] = [];
+  for (let i = 1; i < pts.length - 1; i++) {
+    vertices.push(pts[0].x, pts[0].y, pts[0].z, pts[i].x, pts[i].y, pts[i].z, pts[i + 1].x, pts[i + 1].y, pts[i + 1].z);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity,
+    side: THREE.DoubleSide,
+    roughness: 0.18,
+    metalness: 0.06,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.14,
+    reflectivity: 0.9,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = userData;
+  return mesh;
+}
+
+function createTubeEdgeMesh(
+  v1: THREE.Vector3,
+  v2: THREE.Vector3,
+  colorHex: number,
+  radius = 0.024
+): THREE.Mesh | null {
+  const diff = new THREE.Vector3().subVectors(v2, v1);
+  const len = diff.length();
+  if (len < 1e-4) return null;
+  const geo = new THREE.CylinderGeometry(radius, radius, len, 10, 1);
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    roughness: 0.28,
+    metalness: 0.42,
+    emissive: colorHex,
+    emissiveIntensity: 0.12,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.copy(v1).add(v2).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), diff.normalize());
+  mesh.castShadow = true;
+  return mesh;
+}
+
 interface GeometryCanvas3DProps {
   document: GeometryDocument;
   tool: WorkspaceTool;
@@ -197,6 +307,9 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
     rendererRef.current = renderer;
 
     container.innerHTML = '';
@@ -216,17 +329,35 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     controls.minDistance = 2;
     controlsRef.current = controls;
 
-    // Lights
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
-    scene.add(ambientLight);
+    // 3-Point Studio Lighting + Contact Shadow Floor
+    const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x0f172a, 0.72);
+    scene.add(hemiLight);
 
-    const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.95);
-    dirLight1.position.set(10, 20, 10);
-    scene.add(dirLight1);
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.35);
+    keyLight.position.set(9, 18, 11);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.width = 2048;
+    keyLight.shadow.mapSize.height = 2048;
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 45;
+    keyLight.shadow.camera.left = -10;
+    keyLight.shadow.camera.right = 10;
+    keyLight.shadow.camera.top = 10;
+    keyLight.shadow.camera.bottom = -10;
+    keyLight.shadow.bias = -0.0005;
+    scene.add(keyLight);
 
-    const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.45);
-    dirLight2.position.set(-10, -10, -10);
-    scene.add(dirLight2);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
+    rimLight.position.set(-10, 6, -12);
+    scene.add(rimLight);
+
+    const shadowFloorGeo = new THREE.PlaneGeometry(40, 40);
+    const shadowFloorMat = new THREE.ShadowMaterial({ opacity: 0.34 });
+    const shadowFloor = new THREE.Mesh(shadowFloorGeo, shadowFloorMat);
+    shadowFloor.rotation.x = -Math.PI / 2;
+    shadowFloor.position.y = -0.02;
+    shadowFloor.receiveShadow = true;
+    scene.add(shadowFloor);
 
     // Add Scene Groups
     scene.add(helpersGroupRef.current);
@@ -397,49 +528,26 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
 
         unfoldedFaces.forEach((uf) => {
           const isSelected = selectedElementId === uf.faceId;
-          const polyGeo = new THREE.BufferGeometry();
-          const vertices: number[] = [];
-          const linePts: THREE.Vector3[] = [];
+          const linePts = uf.vertices.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+          const mesh = createCrystalFaceMesh(
+            linePts,
+            isSelected ? 0xf59e0b : new THREE.Color(uf.color || '#3b82f6').getHex(),
+            isSelected ? 0.78 : 0.62,
+            { id: uf.faceId, type: 'unfoldedFace', label: uf.label }
+          );
+          if (mesh) deconstructionGroup.add(mesh);
 
-          uf.vertices.forEach((v) => {
-            linePts.push(new THREE.Vector3(v.x, v.y, v.z));
-          });
-          // Fan triangulation
-          for (let i = 1; i < uf.vertices.length - 1; i++) {
-            vertices.push(uf.vertices[0].x, uf.vertices[0].y, uf.vertices[0].z);
-            vertices.push(uf.vertices[i].x, uf.vertices[i].y, uf.vertices[i].z);
-            vertices.push(uf.vertices[i + 1].x, uf.vertices[i + 1].y, uf.vertices[i + 1].z);
+          // Solid 3D cylindrical hinge & perimeter bars
+          const edgeColor = isSelected ? 0xffffff : 0xe2e8f0;
+          for (let ei = 0; ei < linePts.length; ei++) {
+            const tube = createTubeEdgeMesh(linePts[ei], linePts[(ei + 1) % linePts.length], edgeColor, 0.02);
+            if (tube) deconstructionGroup.add(tube);
           }
-          polyGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-          polyGeo.computeVertexNormals();
-
-          const polyMat = new THREE.MeshStandardMaterial({
-            color: isSelected ? 0xf59e0b : new THREE.Color(uf.color || '#3b82f6').getHex(),
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: isSelected ? 0.75 : 0.55,
-            roughness: 0.85,
-            metalness: 0.0,
-            flatShading: true,
-          });
-
-          const mesh = new THREE.Mesh(polyGeo, polyMat);
-          mesh.userData = { id: uf.faceId, type: 'unfoldedFace', label: uf.label };
-          deconstructionGroup.add(mesh);
-
-          // Boundary line loop for face
-          const edgeGeo = new THREE.BufferGeometry().setFromPoints([...linePts, linePts[0]]);
-          const edgeMat = new THREE.LineBasicMaterial({
-            color: isSelected ? 0xffffff : 0xe2e8f0,
-            linewidth: 2,
-          });
-          const edgeLine = new THREE.Line(edgeGeo, edgeMat);
-          deconstructionGroup.add(edgeLine);
 
           // Vertex markers at moving vertices
           uf.vertices.forEach((v) => {
-            const vGeo = new THREE.SphereGeometry(0.08, 16, 16);
-            const vMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+            const vGeo = new THREE.SphereGeometry(0.08, 20, 20);
+            const vMat = new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, roughness: 0.2, clearcoat: 0.9 });
             const vMesh = new THREE.Mesh(vGeo, vMat);
             vMesh.position.set(v.x, v.y, v.z);
             deconstructionGroup.add(vMesh);
@@ -451,45 +559,20 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
         explodedFaces.forEach((ef) => {
           const face = polyhedron.faces.get(ef.faceId);
           const isSelected = selectedElementId === ef.faceId;
-          const polyGeo = new THREE.BufferGeometry();
-          const vertices: number[] = [];
-          const linePts: THREE.Vector3[] = [];
+          const linePts = ef.transformedVertices.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+          const mesh = createCrystalFaceMesh(
+            linePts,
+            isSelected ? 0xf59e0b : new THREE.Color(face?.color || '#3b82f6').getHex(),
+            isSelected ? 0.78 : 0.62,
+            { id: ef.faceId, type: 'explodedFace', label: face?.label }
+          );
+          if (mesh) deconstructionGroup.add(mesh);
 
-          ef.transformedVertices.forEach((v) => {
-            linePts.push(new THREE.Vector3(v.x, v.y, v.z));
-          });
-          for (let i = 1; i < ef.transformedVertices.length - 1; i++) {
-            vertices.push(ef.transformedVertices[0].x, ef.transformedVertices[0].y, ef.transformedVertices[0].z);
-            vertices.push(ef.transformedVertices[i].x, ef.transformedVertices[i].y, ef.transformedVertices[i].z);
-            vertices.push(ef.transformedVertices[i + 1].x, ef.transformedVertices[i + 1].y, ef.transformedVertices[i + 1].z);
+          for (let ei = 0; ei < linePts.length; ei++) {
+            const tube = createTubeEdgeMesh(linePts[ei], linePts[(ei + 1) % linePts.length], 0xf8fafc, 0.02);
+            if (tube) deconstructionGroup.add(tube);
           }
-          polyGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-          polyGeo.computeVertexNormals();
 
-          const polyMat = new THREE.MeshStandardMaterial({
-            color: isSelected ? 0xf59e0b : new THREE.Color(face?.color || '#3b82f6').getHex(),
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: isSelected ? 0.75 : 0.55,
-            roughness: 0.85,
-            metalness: 0.0,
-            flatShading: true,
-          });
-
-          const mesh = new THREE.Mesh(polyGeo, polyMat);
-          mesh.userData = { id: ef.faceId, type: 'explodedFace', label: face?.label };
-          deconstructionGroup.add(mesh);
-
-          // Boundary line loop for face
-          const edgeGeo = new THREE.BufferGeometry().setFromPoints([...linePts, linePts[0]]);
-          const edgeMat = new THREE.LineBasicMaterial({
-            color: 0xffffff,
-            linewidth: 2,
-          });
-          const edgeLine = new THREE.Line(edgeGeo, edgeMat);
-          deconstructionGroup.add(edgeLine);
-
-          // Guideline connecting original vertices to exploded vertices
           if (face) {
             face.vertexIds.forEach((vid, vi) => {
               const origV = polyhedron.vertices.get(vid)!.point;
@@ -543,17 +626,19 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       const isSelected = selectedElementId === pt.id;
       const isConnecting = segmentStartPointId === pt.id;
 
-      const pointRadius = pt.size && pt.size < 0.5 ? pt.size : 0.09;
-      const sphereGeo = new THREE.SphereGeometry(pointRadius, 16, 16);
+      const pointRadius = pt.size && pt.size < 0.5 ? pt.size : 0.095;
+      const sphereGeo = new THREE.SphereGeometry(pointRadius, 24, 24);
       const color = isSelected ? 0xf59e0b : isConnecting ? 0x10b981 : new THREE.Color(pt.color || '#38bdf8').getHex();
-      const sphereMat = new THREE.MeshStandardMaterial({
+      const sphereMat = new THREE.MeshPhysicalMaterial({
         color,
-        roughness: 0.5,
-        metalness: 0.1,
+        roughness: 0.22,
+        metalness: 0.15,
+        clearcoat: 0.9,
         emissive: isSelected ? 0xb45309 : isConnecting ? 0x064e3b : 0x000000,
       });
 
       const mesh = new THREE.Mesh(sphereGeo, sphereMat);
+      mesh.castShadow = true;
       const upper = isUpper(pt.coords);
       const px = pt.coords[0] + (upper && splitOffset ? splitOffset.x : 0);
       const py = pt.coords[1] + (upper && splitOffset ? splitOffset.y : 0);
@@ -565,7 +650,26 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       pointMeshMapRef.current.set(pt.id, mesh);
     });
 
-    // 2. Render Segments
+    // 2. Render Segments (3D cylindrical structural bars for solid lines, dashed lines for hidden/internal edges, exact split clipping!)
+    const addSegmentVisual = (vA: THREE.Vector3, vB: THREE.Vector3, segId: string, colorHex: number, isDashed: boolean) => {
+      if (isDashed) {
+        const geometry = new THREE.BufferGeometry().setFromPoints([vA, vB]);
+        const lineMesh = new THREE.Line(
+          geometry,
+          new THREE.LineDashedMaterial({ color: colorHex, dashSize: 0.25, gapSize: 0.15 })
+        );
+        lineMesh.computeLineDistances();
+        lineMesh.userData = { id: segId, type: 'segment' };
+        segmentsGroup.add(lineMesh);
+      } else {
+        const tube = createTubeEdgeMesh(vA, vB, colorHex, 0.024);
+        if (tube) {
+          tube.userData = { id: segId, type: 'segment' };
+          segmentsGroup.add(tube);
+        }
+      }
+    };
+
     document.segments.forEach((seg) => {
       if (visibleElementIds && !visibleElementIds.has(seg.id)) return;
 
@@ -574,44 +678,36 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       if (!p1 || !p2) return;
 
       const isSelected = selectedElementId === seg.id;
-      const p1Upper = isUpper(p1.coords);
-      const p2Upper = isUpper(p2.coords);
-      const v1 = new THREE.Vector3(
-        p1.coords[0] + (p1Upper && splitOffset ? splitOffset.x : 0),
-        p1.coords[1] + (p1Upper && splitOffset ? splitOffset.y : 0),
-        p1.coords[2] + (p1Upper && splitOffset ? splitOffset.z : 0)
-      );
-      const v2 = new THREE.Vector3(
-        p2.coords[0] + (p2Upper && splitOffset ? splitOffset.x : 0),
-        p2.coords[1] + (p2Upper && splitOffset ? splitOffset.y : 0),
-        p2.coords[2] + (p2Upper && splitOffset ? splitOffset.z : 0)
-      );
+      const color = isSelected ? 0xf59e0b : new THREE.Color(seg.color || '#94a3b8').getHex();
+      const isDashed = Boolean(autoHiddenEdges ? seg.dashed : false);
 
-      const geometry = new THREE.BufferGeometry().setFromPoints([v1, v2]);
-      const color = isSelected ? 0xf59e0b : new THREE.Color(seg.color || '#0284c7').getHex();
+      const a = new THREE.Vector3(p1.coords[0], p1.coords[1], p1.coords[2]);
+      const b = new THREE.Vector3(p2.coords[0], p2.coords[1], p2.coords[2]);
 
-      let lineMesh: THREE.Line;
-      const isDashed = autoHiddenEdges ? seg.dashed : false;
-      if (isDashed) {
-        const dashedMat = new THREE.LineDashedMaterial({
-          color,
-          dashSize: 0.25,
-          gapSize: 0.15,
-        });
-        lineMesh = new THREE.Line(geometry, dashedMat);
-        lineMesh.computeLineDistances();
+      if (splitOffset && cuttingPlane) {
+        const dA = cuttingPlane.normal.x * a.x + cuttingPlane.normal.y * a.y + cuttingPlane.normal.z * a.z + cuttingPlane.d;
+        const dB = cuttingPlane.normal.x * b.x + cuttingPlane.normal.y * b.y + cuttingPlane.normal.z * b.z + cuttingPlane.d;
+        if ((dA > 1e-4 && dB < -1e-4) || (dA < -1e-4 && dB > 1e-4)) {
+          const t = dA / (dA - dB);
+          const mid = a.clone().lerp(b, t);
+          if (dA > 0) {
+            addSegmentVisual(a.clone().add(splitOffset), mid.clone().add(splitOffset), seg.id, color, isDashed);
+            addSegmentVisual(mid, b, seg.id, color, isDashed);
+          } else {
+            addSegmentVisual(a, mid, seg.id, color, isDashed);
+            addSegmentVisual(mid.clone().add(splitOffset), b.clone().add(splitOffset), seg.id, color, isDashed);
+          }
+        } else if (dA >= -1e-4 && dB >= -1e-4) {
+          addSegmentVisual(a.clone().add(splitOffset), b.clone().add(splitOffset), seg.id, color, isDashed);
+        } else {
+          addSegmentVisual(a, b, seg.id, color, isDashed);
+        }
       } else {
-        const solidMat = new THREE.LineBasicMaterial({
-          color,
-        });
-        lineMesh = new THREE.Line(geometry, solidMat);
+        addSegmentVisual(a, b, seg.id, color, isDashed);
       }
-
-      lineMesh.userData = { id: seg.id, type: 'segment' };
-      segmentsGroup.add(lineMesh);
     });
 
-    // 3. Render Polygons (Faces)
+    // 3. Render Polygons (Crystal Glass Faces with Exact Sutherland-Hodgman Split Clipping!)
     document.polygons.forEach((poly) => {
       if (visibleElementIds && !visibleElementIds.has(poly.id)) return;
 
@@ -619,58 +715,27 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       if (pts.length < 3) return;
 
       const isSelected = selectedElementId === poly.id;
-      const polyGeo = new THREE.BufferGeometry();
-      const vertices: number[] = [];
+      const colorHex = isSelected ? 0xf59e0b : new THREE.Color(poly.color || '#38bdf8').getHex();
+      const faceOpacity = isSelected ? 0.68 : xrayMode ? 0.14 : poly.opacity ?? 0.42;
+      const ptsVec = pts.map((p) => new THREE.Vector3(p.coords[0], p.coords[1], p.coords[2]));
 
-      for (let i = 1; i < pts.length - 1; i++) {
-        const u0 = isUpper(pts[0].coords);
-        const ui = isUpper(pts[i].coords);
-        const uNext = isUpper(pts[i + 1].coords);
+      if (splitOffset && cuttingPlane) {
+        const lowerClipped = clipPolygonByPlane(ptsVec, cuttingPlane, false);
+        const upperClipped = clipPolygonByPlane(ptsVec, cuttingPlane, true).map((v) => v.clone().add(splitOffset));
 
-        vertices.push(
-          pts[0].coords[0] + (u0 && splitOffset ? splitOffset.x : 0),
-          pts[0].coords[1] + (u0 && splitOffset ? splitOffset.y : 0),
-          pts[0].coords[2] + (u0 && splitOffset ? splitOffset.z : 0),
-          pts[i].coords[0] + (ui && splitOffset ? splitOffset.x : 0),
-          pts[i].coords[1] + (ui && splitOffset ? splitOffset.y : 0),
-          pts[i].coords[2] + (ui && splitOffset ? splitOffset.z : 0),
-          pts[i + 1].coords[0] + (uNext && splitOffset ? splitOffset.x : 0),
-          pts[i + 1].coords[1] + (uNext && splitOffset ? splitOffset.y : 0),
-          pts[i + 1].coords[2] + (uNext && splitOffset ? splitOffset.z : 0)
-        );
-      }
+        const lowerMesh = createCrystalFaceMesh(lowerClipped, colorHex, faceOpacity, { id: poly.id, type: 'polygon', label: poly.label });
+        const upperMesh = createCrystalFaceMesh(upperClipped, colorHex, faceOpacity, { id: poly.id, type: 'polygon', label: poly.label });
+        if (lowerMesh) polygonsGroup.add(lowerMesh);
+        if (upperMesh) polygonsGroup.add(upperMesh);
+      } else {
+        const mesh = createCrystalFaceMesh(ptsVec, colorHex, faceOpacity, { id: poly.id, type: 'polygon', label: poly.label });
+        if (mesh) polygonsGroup.add(mesh);
 
-      polyGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-      polyGeo.computeVertexNormals();
-
-      const polyMat = new THREE.MeshStandardMaterial({
-        color: isSelected ? 0xf59e0b : new THREE.Color(poly.color || '#38bdf8').getHex(),
-        transparent: true,
-        opacity: isSelected ? 0.65 : xrayMode ? 0.12 : poly.opacity ?? 0.35,
-        side: THREE.DoubleSide,
-        roughness: 0.85,
-        metalness: 0.0,
-        flatShading: true,
-      });
-
-      const mesh = new THREE.Mesh(polyGeo, polyMat);
-      mesh.userData = { id: poly.id, type: 'polygon', label: poly.label };
-      polygonsGroup.add(mesh);
-
-      if (isSelected) {
-        const linePts = pts.map((p) => {
-          const u = isUpper(p.coords);
-          return new THREE.Vector3(
-            p.coords[0] + (u && splitOffset ? splitOffset.x : 0),
-            p.coords[1] + (u && splitOffset ? splitOffset.y : 0),
-            p.coords[2] + (u && splitOffset ? splitOffset.z : 0)
-          );
-        });
-        linePts.push(linePts[0]);
-        const selGeo = new THREE.BufferGeometry().setFromPoints(linePts);
-        const selMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, linewidth: 3 });
-        const selLine = new THREE.Line(selGeo, selMat);
-        polygonsGroup.add(selLine);
+        if (isSelected) {
+          const selGeo = new THREE.BufferGeometry().setFromPoints([...ptsVec, ptsVec[0]]);
+          const selLine = new THREE.Line(selGeo, new THREE.LineBasicMaterial({ color: 0xf59e0b }));
+          polygonsGroup.add(selLine);
+        }
       }
     });
 

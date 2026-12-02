@@ -213,25 +213,47 @@ export class Polyhedron {
   }
 
   /**
+   * Resolves a valid root face ID, gracefully handling built-in presets and user-drawn custom polyhedra.
+   */
+  public resolveRootFaceId(preferredId?: string): string {
+    if (preferredId && this.faces.has(preferredId)) return preferredId;
+    const candidates = ['face_base', 'face_bottom', 'f_base', 'f_bot', 'f_plane', 'f_poly', 'f_cycle_0'];
+    for (const c of candidates) {
+      if (this.faces.has(c)) return c;
+    }
+    let lowestId: string | null = null;
+    let lowestY = Infinity;
+    for (const [id, face] of this.faces) {
+      if (face.centroid.y < lowestY) {
+        lowestY = face.centroid.y;
+        lowestId = id;
+      }
+    }
+    if (!lowestId) throw new Error('Polyhedron has no faces to unfold');
+    return lowestId;
+  }
+
+  /**
    * Builds an Unfolding Spanning Tree rooted at rootFaceId (typically the base).
    * Uses BFS to traverse adjacent faces and assign hinge edges.
    */
   public buildUnfoldTree(rootFaceId: string): UnfoldNode {
-    const rootFace = this.faces.get(rootFaceId);
+    const resolvedRootId = this.resolveRootFaceId(rootFaceId);
+    const rootFace = this.faces.get(resolvedRootId);
     if (!rootFace) throw new Error(`Root face ${rootFaceId} not found`);
 
     const visited = new Set<string>();
-    visited.add(rootFaceId);
+    visited.add(resolvedRootId);
 
     const rootNode: UnfoldNode = {
-      faceId: rootFaceId,
+      faceId: resolvedRootId,
       parentFaceId: null,
       hingeEdge: null,
       children: [],
       unfoldAngle: 0
     };
 
-    const queue: { node: UnfoldNode; faceId: string }[] = [{ node: rootNode, faceId: rootFaceId }];
+    const queue: { node: UnfoldNode; faceId: string }[] = [{ node: rootNode, faceId: resolvedRootId }];
 
     while (queue.length > 0) {
       const { node, faceId } = queue.shift()!;
@@ -242,8 +264,6 @@ export class Polyhedron {
         if (!visited.has(childFace.id)) {
           visited.add(childFace.id);
 
-          // Compute dihedral angle between parent normal and child normal
-          // Target dihedral angle is PI - angle between outward normals so they become coplanar
           const cosTheta = Math.max(-1, Math.min(1, parentFace.normal.dot(childFace.normal)));
           const dihedralAngle = Math.PI - Math.acos(cosTheta);
 
@@ -266,23 +286,27 @@ export class Polyhedron {
 
   /**
    * Computes exact 3D coordinates of all faces during unfolding progress t in [0, 1].
-   * At t = 0: All faces are in original 3D closed configuration.
-   * At t = 1: All faces are rotated along their hinge edges into a flat 2D net.
+   * Uses hierarchical transform composition so multi-hop faces (e.g., cube/prism top) stay
+   * strictly connected to their parent face hinges and unfold cleanly outward onto a flat net.
    */
   public computeUnfoldedFaces(rootFaceId: string, unfoldProgress: number): UnfoldedFaceState[] {
+    if (this.faces.size === 0) return [];
     const tree = this.buildUnfoldTree(rootFaceId);
     const result: UnfoldedFaceState[] = [];
+    const clampedT = Math.max(0, Math.min(1, unfoldProgress));
 
-    // Global centroid of polyhedron to determine outward rotation direction
     let gcx = 0, gcy = 0, gcz = 0;
     for (const [, v] of this.vertices) {
       gcx += v.point.x;
       gcy += v.point.y;
       gcz += v.point.z;
     }
-    const solidCenter = new Vector3(gcx / this.vertices.size, gcy / this.vertices.size, gcz / this.vertices.size);
+    const solidCenter = new Vector3(
+      gcx / Math.max(1, this.vertices.size),
+      gcy / Math.max(1, this.vertices.size),
+      gcz / Math.max(1, this.vertices.size)
+    );
 
-    // Root face stays in base position
     const rootFace = this.faces.get(tree.faceId)!;
     result.push({
       faceId: rootFace.id,
@@ -291,32 +315,98 @@ export class Polyhedron {
       vertices: rootFace.vertexIds.map(vid => this.vertices.get(vid)!.point)
     });
 
-    // Helper to recursively unfold child nodes
-    const processChildren = (node: UnfoldNode) => {
+    const getCentroid = (pts: Vector3[]): Vector3 => {
+      let sx = 0, sy = 0, sz = 0;
+      for (const p of pts) { sx += p.x; sy += p.y; sz += p.z; }
+      const n = Math.max(1, pts.length);
+      return new Vector3(sx / n, sy / n, sz / n);
+    };
+
+    const getOutwardPlaneNormal = (pts: Vector3[], outwardRefCenter?: Vector3): Vector3 => {
+      if (pts.length < 3) return new Vector3(0, 1, 0);
+      const raw = pts[1].subtract(pts[0]).cross(pts[2].subtract(pts[0]));
+      const mag = raw.magnitude();
+      if (mag < 1e-9) return new Vector3(0, 1, 0);
+      const unit = raw.multiply(1 / mag);
+      if (outwardRefCenter) {
+        const c = getCentroid(pts);
+        if (c.subtract(outwardRefCenter).dot(unit) < 0) return unit.multiply(-1);
+      }
+      return unit;
+    };
+
+    // Determine consistent outward normal direction for root face
+    const rootPts = rootFace.vertexIds.map(vid => this.vertices.get(vid)!.point.position);
+    const rootOutwardNorm = getOutwardPlaneNormal(rootPts, solidCenter);
+
+    const processChildren = (
+      node: UnfoldNode,
+      parentTf: (p: Vector3) => Vector3,
+      parentPlanePoint: Vector3,
+      parentPlaneNorm: Vector3,
+      parentCentroidVec: Vector3
+    ) => {
       for (const childNode of node.children) {
         const childFace = this.faces.get(childNode.faceId)!;
         const hinge = childNode.hingeEdge!;
-        const v1 = this.vertices.get(hinge.v1Id)!.point.position;
-        const v2 = this.vertices.get(hinge.v2Id)!.point.position;
-        const axis = v2.subtract(v1).normalize();
+        const hv1 = parentTf(this.vertices.get(hinge.v1Id)!.point.position);
+        const hv2 = parentTf(this.vertices.get(hinge.v2Id)!.point.position);
+        const hingeVec = hv2.subtract(hv1);
+        const hingeLen = hingeVec.magnitude();
 
-        // Determine outward rotation sign (+1 or -1)
-        const centroidVec = childFace.centroid.position.subtract(v1);
-        const testRotPlus = v1.add(centroidVec.rotateAroundAxis(axis, 0.05));
-        const testRotMinus = v1.add(centroidVec.rotateAroundAxis(axis, -0.05));
-        const distPlus = testRotPlus.distanceTo(solidCenter);
-        const distMinus = testRotMinus.distanceTo(solidCenter);
-        const sign = distPlus >= distMinus ? 1 : -1;
+        if (hingeLen < 1e-7) continue;
+        const hAxis = hingeVec.multiply(1 / hingeLen);
+        const hingeMid = hv1.add(hv2).multiply(0.5);
 
-        // Apply rotation scaled by unfoldProgress
-        const angle = sign * childNode.unfoldAngle * Math.max(0, Math.min(1, unfoldProgress));
+        // Parent's inward direction perpendicular to hinge inside parent plane
+        const toParent = parentCentroidVec.subtract(hingeMid);
+        const toParentPerp = toParent.subtract(hAxis.multiply(toParent.dot(hAxis)));
+
+        const childBasePts = childFace.vertexIds.map(vid => parentTf(this.vertices.get(vid)!.point.position));
+        const childBaseCentroid = getCentroid(childBasePts);
+        const childRawNorm = getOutwardPlaneNormal(childBasePts);
+
+        const dotN = Math.max(-1, Math.min(1, parentPlaneNorm.dot(childRawNorm)));
+        const angleA = Math.acos(dotN);
+        const candidates = [angleA, -angleA, Math.PI - angleA, -(Math.PI - angleA)];
+
+        // Select the candidate rotation that brings child coplanar with parent AND unfolds OUTWARD (opposite parent interior)
+        let chosenFullAngle = 0;
+        let bestScore = -Infinity;
+
+        for (const cand of candidates) {
+          const rotCentroid = hv1.add(childBaseCentroid.subtract(hv1).rotateAroundAxis(hAxis, cand));
+          const planeDist = Math.abs(rotCentroid.subtract(parentPlanePoint).dot(parentPlaneNorm));
+          const outVec = rotCentroid.subtract(hingeMid);
+          const outPerp = outVec.subtract(hAxis.multiply(outVec.dot(hAxis)));
+          const awayFromParent = -outPerp.dot(toParentPerp);
+
+          const score =
+            (awayFromParent > 0 ? 1000 : -1000) -
+            planeDist * 200 +
+            awayFromParent * 10 -
+            Math.abs(cand);
+          if (score > bestScore) {
+            bestScore = score;
+            chosenFullAngle = cand;
+          }
+        }
+
+        const stepAngle = chosenFullAngle * clampedT;
+        const childTf = (origP: Vector3): Vector3 => {
+          const pInParent = parentTf(origP);
+          return hv1.add(pInParent.subtract(hv1).rotateAroundAxis(hAxis, stepAngle));
+        };
 
         const transformedVertices = childFace.vertexIds.map(vid => {
           const pt = this.vertices.get(vid)!.point;
-          const rel = pt.position.subtract(v1);
-          const rotated = v1.add(rel.rotateAroundAxis(axis, angle));
-          return new Point3D(`unfold_${pt.id}`, pt.label, rotated.x, rotated.y, rotated.z);
+          const pos = childTf(pt.position);
+          return new Point3D(`unfold_${pt.id}`, pt.label, pos.x, pos.y, pos.z);
         });
+
+        const transformedPtsVec = transformedVertices.map(v => v.position);
+        const childTransformedCentroid = getCentroid(transformedPtsVec);
+        const childTransformedNorm = childRawNorm.rotateAroundAxis(hAxis, stepAngle).normalize();
 
         result.push({
           faceId: childFace.id,
@@ -325,11 +415,16 @@ export class Polyhedron {
           vertices: transformedVertices
         });
 
-        processChildren(childNode);
+        // Recursively propagate accumulated transform down to grandchildren (e.g. Cube/Prism Top Face!)
+        const nextPlaneNorm = parentPlaneNorm.dot(childTransformedNorm) >= 0
+          ? childTransformedNorm
+          : childTransformedNorm.multiply(-1);
+        processChildren(childNode, childTf, hv1, nextPlaneNorm, childTransformedCentroid);
       }
     };
 
-    processChildren(tree);
+    const rootCentroid = getCentroid(rootPts);
+    processChildren(tree, (p) => p, rootPts[0], rootOutwardNorm, rootCentroid);
     return result;
   }
 
@@ -644,42 +739,79 @@ export class Polyhedron {
   }
 
   /**
-   * Calculate Base Area
+   * Calculate Base Area (handles presets and custom-drawn polyhedra)
    */
   public calculateBaseArea(): number {
-    const base = this.faces.get('face_base') || this.faces.get('face_bottom');
+    const base =
+      this.faces.get('face_base') ||
+      this.faces.get('face_bottom') ||
+      this.faces.get('f_base') ||
+      this.faces.get('f_bot');
     if (base) return base.area;
     const first = Array.from(this.faces.values())[0];
     return first ? first.area : 0;
   }
 
   /**
-   * Calculate Height along Y
+   * Returns vertical Y bounds and total height of the polyhedron.
    */
-  public calculateHeight(): number {
+  public getBoundsY(): { minY: number; maxY: number; height: number } {
     let minY = Infinity;
     let maxY = -Infinity;
     for (const v of this.vertices.values()) {
       if (v.point.y < minY) minY = v.point.y;
       if (v.point.y > maxY) maxY = v.point.y;
     }
-    return maxY - minY;
+    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      return { minY: 0, maxY: 0, height: 0 };
+    }
+    return { minY, maxY, height: maxY - minY };
   }
 
   /**
-   * Calculate Mathematical Volume
+   * Calculate Height along Y
+   */
+  public calculateHeight(): number {
+    return this.getBoundsY().height;
+  }
+
+  /**
+   * Calculate Exact Mathematical Volume via oriented divergence theorem for arbitrary closed solids
+   * (works for Pyramids, Cubes, Prisms, Truncated Pyramids / Frustums, and Tilted Wedges).
    */
   public calculateVolume(): number {
-    // If it's a pyramid (apex vertex S)
-    const hasApexS = this.vertices.has('S');
+    if (this.faces.size >= 4) {
+      let cx = 0, cy = 0, cz = 0;
+      for (const v of this.vertices.values()) {
+        cx += v.point.x;
+        cy += v.point.y;
+        cz += v.point.z;
+      }
+      const center = new Vector3(
+        cx / Math.max(1, this.vertices.size),
+        cy / Math.max(1, this.vertices.size),
+        cz / Math.max(1, this.vertices.size)
+      );
+
+      let signedSum = 0;
+      for (const face of this.faces.values()) {
+        const pts = face.vertexIds.map(id => this.vertices.get(id)?.point.position).filter(Boolean) as Vector3[];
+        if (pts.length < 3) continue;
+        const rawNorm = pts[1].subtract(pts[0]).cross(pts[2].subtract(pts[0]));
+        const orientSign = face.centroid.position.subtract(center).dot(rawNorm) >= 0 ? 1 : -1;
+        for (let i = 1; i < pts.length - 1; i++) {
+          const v6 = pts[0].dot(pts[i].cross(pts[i + 1]));
+          signedSum += orientSign * v6;
+        }
+      }
+      const vol = Math.abs(signedSum) / 6;
+      if (vol > 1e-4) return vol;
+    }
+
+    const hasApexS = this.vertices.has('S') || Array.from(this.vertices.values()).some(v => v.label === 'S');
     const baseArea = this.calculateBaseArea();
     const height = this.calculateHeight();
-
-    if (hasApexS) {
-      return (1 / 3) * baseArea * height;
-    }
-    // If prism / box
-    return baseArea * height;
+    return hasApexS ? (1 / 3) * baseArea * height : baseArea * height;
   }
 
   /**

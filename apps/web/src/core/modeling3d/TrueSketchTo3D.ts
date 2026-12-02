@@ -1342,9 +1342,18 @@ export function buildCustomSolidFromVertices(
       solid.addVertex(v.id, v.label, p.x, p.y, p.z);
     });
 
-    const avgTopY2D = topCenterY;
+    // Check whether drawn vertical pillar lengths actually vary significantly (tilted wedge vs flat-top prism/frustum)
+    const pillarDys = hasExplicitTop
+      ? baseVertices.map((bv, idx) => Math.max(10, bv.y - topBaseVertices![idx].y))
+      : [];
+    const avgPillarDy =
+      pillarDys.length > 0 ? pillarDys.reduce((a, b) => a + b, 0) / pillarDys.length : 1;
+    const hasSignificantRoofTilt =
+      pillarDys.length >= 3 &&
+      !geom.isFrustum &&
+      Math.max(...pillarDys.map((d) => Math.abs(d - avgPillarDy))) > avgPillarDy * 0.14;
 
-    // 2. Add Top Base Vertices (preserves EXACT drawn top silhouette & tilt, never swaps for congruent copy)
+    // 2. Add Top Base Vertices (preserves EXACT drawn top silhouette & true pillar-height tilt without confusing Z-depth)
     const topIds: string[] = [];
     baseVertices.forEach((bv, idx) => {
       const tv = hasExplicitTop ? topBaseVertices![idx] : null;
@@ -1355,11 +1364,11 @@ export function buildCustomSolidFromVertices(
       let tz: number;
       let ty = height;
       if (hasExplicitTop && tv) {
-        // Exact user-drawn top corner coordinates preserving both horizontal slant & asymmetric skew
         tx = toBase3DX(tv.x);
         tz = ((tv.y - topCenterY) / maxSpan) * TARGET_SPAN * depthBoost;
-        // Preserve oblique/tilted roof slope when top corners sit at different Y elevations
-        ty = clamp(height + ((avgTopY2D - tv.y) / maxSpan) * 2.2, 1.2, 7.2);
+        if (hasSignificantRoofTilt) {
+          ty = clamp(height * (pillarDys[idx] / avgPillarDy), 1.2, 7.2);
+        }
       } else {
         tx = toBase3DX(bv.x) + slantX;
         tz = toBase3DZ(bv.y);
