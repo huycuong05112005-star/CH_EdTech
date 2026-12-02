@@ -23,7 +23,9 @@ import {
   Plus,
   Circle,
   Split,
+  ImagePlus,
 } from 'lucide-react';
+import { extractShapesFromImageFile } from '../../core/modeling3d/ImageSketchExtractor';
 import {
   createCoordinateAxesOxyStamp,
   createRightTriangleStamp,
@@ -94,6 +96,23 @@ export const ContextualToolOptions: React.FC = () => {
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState(false);
   const [stampTab, setStampTab] = useState<'3d' | '2d' | 'helpers'>('3d');
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const shapes = await extractShapesFromImageFile(file, document.activeLayerId);
+      if (shapes.length > 0) {
+        shapes.forEach((s) => addObject(s));
+        setLive3DSplit(true);
+        extrudeSelected(4.5);
+      }
+    } catch (err) {
+      console.warn('Could not extract geometry from image:', err);
+    }
+  };
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -545,6 +564,23 @@ export const ContextualToolOptions: React.FC = () => {
           <span className="hidden xl:inline">Nắn nét</span>
         </button>
 
+        {/* Import Geometry Image -> Vector & 3D */}
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleImageFileUpload}
+          className="hidden"
+        />
+        <button
+          onClick={() => imageInputRef.current?.click()}
+          className="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 transition-all whitespace-nowrap shrink-0"
+          title="Tải ảnh hình học (hoặc dán Ctrl+V) để tự động nhận diện nét & dựng 3D xoay 360°"
+        >
+          <ImagePlus className="w-3 h-3 shrink-0" />
+          <span className="hidden lg:inline">Ảnh → 3D</span>
+        </button>
+
         {/* Live 2D | 3D Split Preview Toggle */}
         <button
           onClick={() => setLive3DSplit(!isLive3DSplit)}
@@ -553,10 +589,10 @@ export const ContextualToolOptions: React.FC = () => {
               ? 'bg-sky-600 text-white shadow-sm'
               : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100'
           }`}
-          title="Mở chế độ song song 2D | 3D: Xem khối 3D tự động hình thành ngay khi bạn vẽ!"
+          title="Mở chế độ song song 2D | 3D: Xem và xoay khối 3D 360° ngay khi vẽ!"
         >
           <Split className="w-3 h-3 shrink-0" />
-          <span>2D | 3D</span>
+          <span>Xoay 360°</span>
         </button>
 
         <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />

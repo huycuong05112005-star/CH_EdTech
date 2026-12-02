@@ -458,10 +458,11 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
     gMaxY = Math.max(gMaxY, e.p1.y, e.p2.y);
   });
   const gDiag = Math.hypot(gMaxX - gMinX, gMaxY - gMinY);
-  const clusterRadius = clamp(gDiag * 0.045, 18, 30);
+  const hasFreehand = objects.some((o) => o && o.type === 'freehand_stroke');
+  const clusterRadius = hasFreehand ? clamp(gDiag * 0.068, 24, 40) : clamp(gDiag * 0.045, 18, 30);
 
   // Cluster endpoints into clean unique vertices
-  const clusters: { x: number; y: number; count: number }[] = [];
+  let clusters: { x: number; y: number; count: number }[] = [];
   const assignCluster = (pt: Vector2D): number => {
     let bestIdx = -1;
     let bestDist = clusterRadius;
@@ -491,23 +492,144 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
     fromPlaneShape?: boolean;
   }
 
-  const edgeMap = new Map<string, ClusterEdge>();
+  const dedupeEdges = (list: ClusterEdge[]): ClusterEdge[] => {
+    const map = new Map<string, ClusterEdge>();
+    for (const e of list) {
+      if (e.u === e.v) continue;
+      const key = e.u < e.v ? `${e.u}_${e.v}` : `${e.v}_${e.u}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.dashed = existing.dashed || e.dashed;
+        existing.fromPlaneShape = existing.fromPlaneShape || e.fromPlaneShape;
+      } else {
+        map.set(key, { ...e, u: Math.min(e.u, e.v), v: Math.max(e.u, e.v) });
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const initialEdges: ClusterEdge[] = [];
   rawEdges.forEach((e) => {
     if (distance(e.p1, e.p2) < 8) return;
     const u = assignCluster(e.p1);
     const v = assignCluster(e.p2);
-    if (u === v) return;
-    const key = u < v ? `${u}_${v}` : `${v}_${u}`;
-    const existing = edgeMap.get(key);
-    if (existing) {
-      existing.dashed = existing.dashed || e.dashed;
-      existing.fromPlaneShape = existing.fromPlaneShape || e.fromPlaneShape;
-    } else {
-      edgeMap.set(key, { u, v, dashed: e.dashed, strokeColor: e.strokeColor, fromPlaneShape: e.fromPlaneShape });
+    if (u !== v) {
+      initialEdges.push({ u, v, dashed: e.dashed, strokeColor: e.strokeColor, fromPlaneShape: e.fromPlaneShape });
     }
   });
 
-  const graphEdges = Array.from(edgeMap.values());
+  let graphEdges = dedupeEdges(initialEdges);
+
+  // Pass 1: Snap & weld slight hand-drawn corner gaps (degree-1 endpoints near another vertex)
+  const gapCloseRadius = hasFreehand ? clamp(gDiag * 0.095, 32, 50) : 24;
+  let mergedGap = true;
+  while (mergedGap) {
+    mergedGap = false;
+    const degMap = new Map<number, number[]>();
+    graphEdges.forEach((e) => {
+      if (!degMap.has(e.u)) degMap.set(e.u, []);
+      if (!degMap.has(e.v)) degMap.set(e.v, []);
+      degMap.get(e.u)!.push(e.v);
+      degMap.get(e.v)!.push(e.u);
+    });
+
+    for (const [idx, nbs] of degMap.entries()) {
+      if (nbs.length !== 1) continue;
+      const onlyNb = nbs[0];
+      let bestTarget = -1;
+      let bestDist = gapCloseRadius;
+
+      for (let j = 0; j < clusters.length; j++) {
+        if (j === idx || j === onlyNb || !degMap.has(j)) continue;
+        const d = distance(clusters[idx], clusters[j]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestTarget = j;
+        }
+      }
+
+      if (bestTarget >= 0) {
+        graphEdges = dedupeEdges(
+          graphEdges.map((e) => ({
+            ...e,
+            u: e.u === idx ? bestTarget : e.u,
+            v: e.v === idx ? bestTarget : e.v,
+          }))
+        );
+        mergedGap = true;
+        break;
+      }
+    }
+  }
+
+  // Pass 2: Collapse collinear degree-2 intermediate nodes caused by mouse tremor
+  let collapsedMid = true;
+  while (collapsedMid) {
+    collapsedMid = false;
+    const incidentEdges = new Map<number, ClusterEdge[]>();
+    graphEdges.forEach((e) => {
+      if (!incidentEdges.has(e.u)) incidentEdges.set(e.u, []);
+      if (!incidentEdges.has(e.v)) incidentEdges.set(e.v, []);
+      incidentEdges.get(e.u)!.push(e);
+      incidentEdges.get(e.v)!.push(e);
+    });
+
+    for (const [mid, inc] of incidentEdges.entries()) {
+      if (inc.length !== 2) continue;
+      const u = inc[0].u === mid ? inc[0].v : inc[0].u;
+      const w = inc[1].u === mid ? inc[1].v : inc[1].u;
+      if (u === w) continue;
+
+      // Never collapse a triangle corner into a direct duplicate edge
+      const chordExists = graphEdges.some(
+        (e) => (e.u === u && e.v === w) || (e.u === w && e.v === u)
+      );
+      if (chordExists) continue;
+
+      const pm = clusters[mid];
+      const pu = clusters[u];
+      const pw = clusters[w];
+      const d1x = pu.x - pm.x;
+      const d1y = pu.y - pm.y;
+      const d2x = pw.x - pm.x;
+      const d2y = pw.y - pm.y;
+      const l1 = Math.hypot(d1x, d1y);
+      const l2 = Math.hypot(d2x, d2y);
+      if (l1 < 1e-3 || l2 < 1e-3) continue;
+
+      const cosA = (d1x * d2x + d1y * d2y) / (l1 * l2);
+      const chordProj = projectPointToSegment(pm, pu, pw);
+      const chordLen = distance(pu, pw);
+      if (cosA < -0.92 && chordProj.dist < Math.max(16, chordLen * 0.085)) {
+        graphEdges = dedupeEdges([
+          ...graphEdges.filter((e) => e !== inc[0] && e !== inc[1]),
+          {
+            u,
+            v: w,
+            dashed: inc[0].dashed || inc[1].dashed,
+            strokeColor: inc[0].strokeColor || inc[1].strokeColor,
+            fromPlaneShape: inc[0].fromPlaneShape && inc[1].fromPlaneShape,
+          },
+        ]);
+        collapsedMid = true;
+        break;
+      }
+    }
+  }
+
+  // Pass 3: Re-index surviving vertices tightly 0..N-1
+  const activeIndices = Array.from(
+    new Set(graphEdges.flatMap((e) => [e.u, e.v]))
+  ).sort((a, b) => a - b);
+  const remapIdx = new Map<number, number>();
+  activeIndices.forEach((oldIdx, newIdx) => remapIdx.set(oldIdx, newIdx));
+  clusters = activeIndices.map((oldIdx) => clusters[oldIdx]);
+  graphEdges = graphEdges.map((e) => ({
+    ...e,
+    u: remapIdx.get(e.u)!,
+    v: remapIdx.get(e.v)!,
+  }));
+
   if (clusters.length < 2 || graphEdges.length === 0) {
     return {
       vertices: [],

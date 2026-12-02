@@ -3,7 +3,7 @@
 // Chalkboard vector engine with SGK diagrams, plane projection, and instant 3D conversion
 // ==============================================================================
 
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   PenTool,
   Highlighter,
@@ -27,6 +27,8 @@ import { useWorkspaceStore } from '../../store/workspaceStore';
 import { useDrawingStore } from '../../store/drawingStore';
 import { AnyDrawingObject } from '../../core/drawing/types';
 import { extractSketchGeometry, buildCustomSolidFromVertices } from '../../core/modeling3d/TrueSketchTo3D';
+import { GeometryCanvas3D } from './GeometryCanvas3D';
+import { polyhedronToGeometryDocument } from './GeometryWorkspace';
 
 export interface WhiteboardElement {
   id: string;
@@ -233,6 +235,8 @@ export const WhiteboardCanvas: React.FC = () => {
   const [lineWidth, setLineWidth] = useState<number>(3);
   const [isDashed, setIsDashed] = useState<boolean>(false);
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState<boolean>(false);
+  const [showInline3D, setShowInline3D] = useState<boolean>(false);
+  const [autoRotateInline, setAutoRotateInline] = useState<boolean>(false);
   const [is3DModalOpen, setIs3DModalOpen] = useState<boolean>(false);
   const [selected3DPreset, setSelected3DPreset] = useState<string>('prism');
   const [detectedShape, setDetectedShape] = useState<DetectedShapeInfo>({
@@ -408,7 +412,12 @@ export const WhiteboardCanvas: React.FC = () => {
     };
 
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const resizeObs = new ResizeObserver(() => handleResize());
+    resizeObs.observe(canvas);
+    return () => {
+      resizeObs.disconnect();
+      window.removeEventListener('resize', handleResize);
+    };
   }, [redrawCanvas]);
 
   const commitToHistory = () => {
@@ -972,11 +981,9 @@ export const WhiteboardCanvas: React.FC = () => {
     setIsStampsMenuOpen(false);
   };
 
-  // Chuyển thẳng nét vẽ bảng phấn sang Không Gian 3D (Không qua hộp thoại chọn mẫu nếu đã có nét vẽ)
-  const reconstructWhiteboardDirectTo3D = (): boolean => {
-    if (elements.length === 0) return false;
+  const mapElementsToDrawingObjects = useCallback((elems: WhiteboardElement[]): AnyDrawingObject[] => {
     const mappedObjects: AnyDrawingObject[] = [];
-    elements.forEach((el, idx) => {
+    elems.forEach((el, idx) => {
       if (el.type === 'line' && el.points.length >= 2) {
         mappedObjects.push({
           id: el.id,
@@ -1058,7 +1065,23 @@ export const WhiteboardCanvas: React.FC = () => {
         });
       }
     });
+    return mappedObjects;
+  }, []);
 
+  const { inlineSolid, inlineDoc } = useMemo(() => {
+    if (!showInline3D) return { inlineSolid: null, inlineDoc: null };
+    const mapped = mapElementsToDrawingObjects(elements);
+    const geom = extractSketchGeometry(mapped);
+    const solid = buildCustomSolidFromVertices(geom, undefined, 4.5);
+    return {
+      inlineSolid: solid,
+      inlineDoc: polyhedronToGeometryDocument(solid),
+    };
+  }, [showInline3D, elements, mapElementsToDrawingObjects]);
+
+  // Chuyển thẳng nét vẽ bảng phấn sang Không Gian 3D (Không qua hộp thoại chọn mẫu nếu đã có nét vẽ)
+  const reconstructWhiteboardDirectTo3D = (): boolean => {
+    const mappedObjects = mapElementsToDrawingObjects(elements);
     if (mappedObjects.length === 0) return false;
     const geom = extractSketchGeometry(mappedObjects);
     const customSolid = buildCustomSolidFromVertices(geom, undefined, 4.5);
@@ -1086,7 +1109,8 @@ export const WhiteboardCanvas: React.FC = () => {
   };
 
   return (
-    <div className="relative w-full h-full bg-slate-900 overflow-hidden font-sans select-none">
+    <div className="relative w-full h-full bg-slate-900 overflow-hidden font-sans select-none flex">
+      <div className="relative flex-1 h-full min-w-0">
       <canvas
         ref={canvasRef}
         className="w-full h-full cursor-crosshair"
@@ -1307,6 +1331,20 @@ export const WhiteboardCanvas: React.FC = () => {
           )}
         </div>
 
+        {/* Inline 360° Preview Toggle */}
+        <button
+          onClick={() => setShowInline3D((v) => !v)}
+          className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center space-x-1 text-xs transition-colors ${
+            showInline3D
+              ? 'bg-sky-600 text-white shadow-sm'
+              : 'bg-slate-700 text-slate-200 hover:bg-slate-600'
+          }`}
+          title="Xem và xoay khối 3D 360° trực tiếp ngay bên cạnh Bảng Phấn"
+        >
+          <RotateCw className="w-3.5 h-3.5" />
+          <span>360° Tại Chỗ</span>
+        </button>
+
         {/* HERO BUTTON: CHUYỂN SANG 3D */}
         <button
           onClick={handleConvertTo3D}
@@ -1314,7 +1352,7 @@ export const WhiteboardCanvas: React.FC = () => {
           title="Tái cấu trúc hình vẽ trên bảng phấn và mở Không Gian 3D tương tác 360°"
         >
           <Box className="w-4 h-4 text-amber-300 animate-pulse" />
-          <span>🎲 Xoay 3D Khối</span>
+          <span>Sang 3D</span>
         </button>
 
         {/* Clear & Download */}
@@ -1333,6 +1371,54 @@ export const WhiteboardCanvas: React.FC = () => {
           <Download className="w-4 h-4" />
         </button>
       </div>
+      </div>
+
+      {/* Inline Live 360° Split Viewport inside Whiteboard */}
+      {showInline3D && inlineSolid && inlineDoc && (
+        <div className="w-[42%] min-w-[320px] max-w-[600px] h-full border-l border-slate-700 bg-slate-950 flex flex-col shrink-0">
+          <div className="h-10 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-100 truncate">
+              {elements.length > 0 ? inlineSolid.label : 'Vẽ lên bảng để xoay 360°'}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => setAutoRotateInline((v) => !v)}
+                className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1 ${
+                  autoRotateInline ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                <RotateCw className={`w-3 h-3 ${autoRotateInline ? 'animate-spin' : ''}`} />
+                <span>Tự xoay</span>
+              </button>
+              <button
+                onClick={() => setShowInline3D(false)}
+                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 relative overflow-hidden">
+            <GeometryCanvas3D
+              document={inlineDoc}
+              tool="orbit"
+              activeStepId={null}
+              selectedElementId={null}
+              onSelectElement={() => {}}
+              onAddPoint={() => {}}
+              onAddSegment={() => {}}
+              freehandStrokes={[]}
+              onAddStroke={() => {}}
+              showGrid={true}
+              showAxes={true}
+              cameraPreset="isometric"
+              autoHiddenEdges={true}
+              polyhedron={inlineSolid}
+              autoRotate={autoRotateInline}
+            />
+          </div>
+        </div>
+      )}
 
       {/* MODAL: TÁI CẤU TRÚC KHỐI 3D TỪ NÉT VẼ BẢNG PHẤN */}
       {is3DModalOpen && (

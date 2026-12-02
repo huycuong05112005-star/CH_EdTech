@@ -271,7 +271,7 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
   activeRecognition: null,
   recognizedStrokeId: null,
   autoShape: true,
-  isLive3DSplit: false,
+  isLive3DSplit: true,
   strokePattern: 'solid',
   activeExtrudedPolyhedron: null,
 
@@ -738,7 +738,7 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
 
     const snapToCorner = (pt: Vector2D) => {
       let best = pt;
-      let minD = 28;
+      let minD = 38;
       candidates.forEach((c) => {
         const d = Math.hypot(c.x - pt.x, c.y - pt.y);
         if (d < minD) {

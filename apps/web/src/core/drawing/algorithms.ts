@@ -331,8 +331,24 @@ export function recognizeSketch(strokePoints: PathPoint[]): SketchRecognitionRes
     pts.length > 8 &&
     (directDist < Math.max(36, Math.hypot(w, h) * 0.2) || directDist / Math.max(1, totalLength) < 0.14);
 
-  // 1. Check Straight Line Segment (generous human mouse threshold)
-  if (!isClosed && directDist > 20 && directDist / Math.max(1, totalLength) > 0.88) {
+  // Compute max perpendicular deviation from chord start->end
+  let maxChordDev = 0;
+  if (directDist > 1e-3) {
+    const ux = (end.x - start.x) / directDist;
+    const uy = (end.y - start.y) / directDist;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const dev = Math.abs((pts[i].x - start.x) * uy - (pts[i].y - start.y) * ux);
+      if (dev > maxChordDev) maxChordDev = dev;
+    }
+  }
+
+  // 1. Check Straight Line Segment (handles slight human mouse bow/hook)
+  if (
+    !isClosed &&
+    directDist > 18 &&
+    directDist / Math.max(1, totalLength) > 0.78 &&
+    maxChordDev < Math.max(15, directDist * 0.115)
+  ) {
     return {
       recognized: true,
       type: 'segment',

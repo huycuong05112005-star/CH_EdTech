@@ -28,8 +28,10 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
+  RotateCw,
 } from 'lucide-react';
 import { Smart3DReconstructionModal } from '../../components/workspace/Smart3DReconstructionModal';
+import { extractShapesFromImageFile } from '../../core/modeling3d/ImageSketchExtractor';
 
 interface VectorDrawingCanvasProps {
   onOpen3D?: () => void;
@@ -911,11 +913,38 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       }
     };
 
+    const handlePasteImage = async (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          try {
+            const state = useDrawingStore.getState();
+            const shapes = await extractShapesFromImageFile(blob, state.document.activeLayerId);
+            if (shapes.length > 0) {
+              shapes.forEach((s) => state.addObject(s));
+              state.setLive3DSplit(true);
+              state.extrudeSelected(4.5);
+              markDirty();
+            }
+          } catch (err) {
+            console.warn('Paste image extraction failed:', err);
+          }
+          break;
+        }
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('paste', handlePasteImage);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('paste', handlePasteImage);
     };
   }, [commitPolyline, markDirty]);
 
@@ -1594,6 +1623,21 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
           title="Căn giữa không gian vẽ (Trọng tâm O)"
         >
           <Maximize2 className="w-4 h-4" />
+        </button>
+
+        <div className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+
+        {/* Quick 360° Live Orbit Toggle directly inside Freeform Draw */}
+        <button
+          onClick={() => {
+            const st = useDrawingStore.getState();
+            st.setLive3DSplit(!st.isLive3DSplit);
+          }}
+          className="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center space-x-1 shadow-xs transition-colors"
+          title="Mở/Đóng khung xoay 3D 360° trực tiếp bên cạnh bảng vẽ"
+        >
+          <RotateCw className="w-3.5 h-3.5" />
+          <span>360°</span>
         </button>
       </div>
 

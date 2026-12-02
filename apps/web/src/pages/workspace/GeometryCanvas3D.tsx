@@ -36,6 +36,7 @@ interface GeometryCanvas3DProps {
   splitSeparation?: number; // [0, 1]
   showCuttingPlane?: boolean;
   xrayMode?: boolean;
+  autoRotate?: boolean;
 }
 
 export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
@@ -62,6 +63,7 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
   splitSeparation = 0,
   showCuttingPlane = false,
   xrayMode = false,
+  autoRotate = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -200,10 +202,15 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // OrbitControls
+    // OrbitControls (Full 360-degree horizontal & vertical polar freedom)
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.06;
+    controls.rotateSpeed = 0.9;
+    controls.minPolarAngle = 0;
+    controls.maxPolarAngle = Math.PI;
+    controls.autoRotate = Boolean(autoRotate);
+    controls.autoRotateSpeed = 2.4;
     controls.target.set(0, 1.5, 0);
     controls.maxDistance = 45;
     controls.minDistance = 2;
@@ -281,6 +288,8 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       updateDomLabels();
     };
     window.addEventListener('resize', handleResize);
+    const resizeObserver = new ResizeObserver(() => handleResize());
+    resizeObserver.observe(container);
 
     // Escape Key listener to cancel CAD line drawing
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -294,12 +303,21 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
 
     return () => {
       cancelAnimationFrame(animationFrameId);
+      resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', handleKeyDown);
       renderer.dispose();
       controls.dispose();
     };
   }, [updateDomLabels]);
+
+  // Sync Auto-Rotate 360 state dynamically
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.autoRotate = Boolean(autoRotate);
+      controlsRef.current.autoRotateSpeed = 2.4;
+    }
+  }, [autoRotate]);
 
   // Handle Camera Presets (Textbook views: Standard SGK, Front, Top, Left, Right, Isometric)
   useEffect(() => {
