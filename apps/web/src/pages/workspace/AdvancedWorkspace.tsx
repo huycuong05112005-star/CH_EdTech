@@ -22,6 +22,7 @@ import { AiAssistantDrawer } from './AiAssistantDrawer';
 import { ContextualInspector } from '../../components/workspace/ContextualInspector';
 import { CommandPalette } from '../../components/workspace/CommandPalette';
 import { useDrawingStore } from '../../store/drawingStore';
+import { buildSolidFrom2DEntities } from '../../core/modeling3d/TrueSketchTo3D';
 import { MathCalculatorPanel } from '../../components/workspace/MathCalculatorPanel';
 import { Parametric3DBuilderModal } from '../../components/workspace/Parametric3DBuilderModal';
 import { QuickMathToolsBar } from '../../components/workspace/QuickMathToolsBar';
@@ -234,9 +235,22 @@ export const AdvancedWorkspace: React.FC = () => {
                 onClick={() => {
                   if (item.id === 'geometry-3d') {
                     const allObjs = Object.values(drawingDoc.objects);
-                    if (allObjs.length > 0) {
+                    const has2DEntities = entities2D.segments.length > 0 || entities2D.circles.length > 0;
+                    if (mode === 'geometry-2d' && has2DEntities) {
+                      const solid2D = buildSolidFrom2DEntities(entities2D);
+                      if (solid2D) {
+                        useWorkspaceStore.getState().setActive3DPreset(null as any);
+                        useDrawingStore.getState().setActiveExtrudedPolyhedron(solid2D);
+                      }
+                    } else if (allObjs.length > 0) {
                       useWorkspaceStore.getState().setActive3DPreset(null as any);
                       extrudeSelected(4.5);
+                    } else if (has2DEntities) {
+                      const solid2D = buildSolidFrom2DEntities(entities2D);
+                      if (solid2D) {
+                        useWorkspaceStore.getState().setActive3DPreset(null as any);
+                        useDrawingStore.getState().setActiveExtrudedPolyhedron(solid2D);
+                      }
                     }
                   }
                   setMode(item.id as WorkspaceMode);

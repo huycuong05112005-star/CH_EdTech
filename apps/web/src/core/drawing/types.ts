@@ -250,6 +250,7 @@ export interface SketchRecognitionResult {
   recognized: boolean;
   type: 'segment' | 'triangle' | 'rect' | 'circle' | 'polygon';
   confidence: number; // 0.0 to 1.0
+  detectedVertices?: Vector2D[];
   convertedObject?: AnyDrawingObject;
   description: string;
 }

@@ -1,392 +1,477 @@
 // ==============================================================================
-// CH EdTech — True Sketch-to-3D Graph Reconstruction Engine
-// Converts arbitrary human hand-drawn 2D perspective sketches directly into exact
-// 3D Polyhedrons—cleaning wobbly strokes, filtering stray ticks, inferring depth
-// from dashed/occluded edges, and preserving exact drawn topology without templates.
+// CH EdTech — True Sketch to 3D Mathematical Extraction & Reconstruction
+// Accurately maps user-drawn 2D strokes/shapes/constructions into exact 3D solids
 // ==============================================================================
 
-import { Polyhedron } from '@ch-edtech/geometry-core';
+import { Polyhedron, Vector3 } from '@ch-edtech/geometry-core';
 import { AnyDrawingObject, Vector2D } from '../drawing/types';
+import { distance, douglasPeucker } from '../drawing/algorithms';
 
-export interface ExtractedVertex {
+export interface SketchVertex2D {
   id: string;
   label: string;
   x: number;
   y: number;
-  role?: 'apex' | 'base' | 'top_base' | 'base_interior' | 'edge_point' | 'auxiliary';
-  edgeParentIds?: [string, string];
-  edgeRatio?: number;
+  isApex?: boolean;
+  isAuxiliary?: boolean;
+  anchorEdge?: { p1Id: string; p2Id: string; t: number };
 }
 
-export interface ExtractedSegment {
-  id: string;
-  v1Id: string;
-  v2Id: string;
+export interface SketchSegment2D {
+  p1Id: string;
+  p2Id: string;
   dashed: boolean;
-  color?: string;
-  label?: string;
+  strokeColor?: string;
 }
 
 export interface ExtractedSketchGeometry {
-  vertices: ExtractedVertex[];
-  segments: ExtractedSegment[];
+  vertices: SketchVertex2D[];
+  segments: SketchSegment2D[];
+  apexVertex: SketchVertex2D | null;
+  baseVertices: SketchVertex2D[];
+  topBaseVertices?: SketchVertex2D[];
+  auxiliaryVertices: SketchVertex2D[];
+  boundingBox: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    width: number;
+    height: number;
+    centerX: number;
+    centerY: number;
+  };
+  isPlane: boolean;
+  isPrism: boolean;
+  isFrustum?: boolean;
+  isSingleProfile?: boolean;
+  prismSlantX?: number;
+  prismPairMap?: Record<string, string>;
+  computedHeight?: number;
   shapeName: string;
-  detectedType: 'prism' | 'pyramid' | 'truncated_pyramid' | 'plane' | 'cuboid' | 'custom_wireframe';
-  isPrism?: boolean;
-  isPlane?: boolean;
-  isPyramid?: boolean;
-  isCircle?: boolean;
-  slantOffset?: { dx: number; dy: number };
-  topBaseVertices?: ExtractedVertex[];
-  bottomBaseVertices?: ExtractedVertex[];
-  apexVertex?: ExtractedVertex;
-  baseVertices: ExtractedVertex[];
-  auxiliaryVertices: ExtractedVertex[];
-  isClosedPolygon: boolean;
-  centroid: { x: number; y: number };
-  rawExtraSegments?: Array<{ p1: Vector2D; p2: Vector2D; dashed: boolean; color: string }>;
-  allNodes2D?: ExtractedVertex[];
-  allEdges2D?: ExtractedSegment[];
+  faceCycles?: string[][];
 }
 
-const ALPHABET = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'P', 'Q'];
+interface RawEdge {
+  p1: Vector2D;
+  p2: Vector2D;
+  dashed: boolean;
+  strokeColor?: string;
+  fromPlaneShape?: boolean;
+}
 
-/**
- * Adaptive Ramer-Douglas-Peucker polyline simplification for human hand-drawn strokes.
- */
-function simplifyPolyline(points: Vector2D[], tolerance: number): Vector2D[] {
-  if (points.length <= 2) return points;
+const VERTEX_LABELS = [
+  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L',
+  'M', 'N', 'P', 'Q', 'R', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+];
 
-  const p1 = points[0];
-  const p2 = points[points.length - 1];
-  const dx = p2.x - p1.x;
-  const dy = p2.y - p1.y;
-  const lenSq = dx * dx + dy * dy;
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
 
-  let maxDist = 0;
-  let index = 0;
-
-  for (let i = 1; i < points.length - 1; i++) {
-    const p = points[i];
-    let dist = 0;
-    if (lenSq === 0) {
-      dist = Math.hypot(p.x - p1.x, p.y - p1.y);
-    } else {
-      const t = Math.max(0, Math.min(1, ((p.x - p1.x) * dx + (p.y - p1.y) * dy) / lenSq));
-      dist = Math.hypot(p.x - (p1.x + t * dx), p.y - (p1.y + t * dy));
-    }
-    if (dist > maxDist) {
-      maxDist = dist;
-      index = i;
-    }
-  }
-
-  if (maxDist > tolerance) {
-    const left = simplifyPolyline(points.slice(0, index + 1), tolerance);
-    const right = simplifyPolyline(points.slice(index), tolerance);
-    return left.slice(0, left.length - 1).concat(right);
-  }
-  return [p1, p2];
+function getLabelForIdx(idx: number): string {
+  return idx < VERTEX_LABELS.length ? VERTEX_LABELS[idx] : `V${idx + 1}`;
 }
 
 /**
- * Extracts clean mathematical line segments from a human freehand stroke.
- * Prevents wobbly curved strokes from splintering into fake mid-edge vertices,
- * while preserving true sharp corners (> 40 deg bend).
+ * Extract clean corners/edges from a freehand stroke.
+ * Uses farthest-point split on closed loops so Douglas-Peucker never collapses a triangle or parallelogram.
  */
-function extractCleanEdgesFromStroke(points: Vector2D[]): Array<{ p1: Vector2D; p2: Vector2D }> {
-  if (points.length < 2) return [];
+function extractCleanEdgesFromStroke(
+  pts: Vector2D[],
+  dashed: boolean,
+  strokeColor?: string
+): RawEdge[] {
+  if (!pts || pts.length < 2) return [];
 
-  const start = points[0];
-  const end = points[points.length - 1];
-  const chordLen = Math.hypot(end.x - start.x, end.y - start.y);
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  let totalLen = 0;
 
-  // Measure path length and max perpendicular deviation from start->end chord
-  let pathLen = 0;
-  let maxDev = 0;
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  const lenSq = dx * dx + dy * dy;
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i].x < minX) minX = pts[i].x;
+    if (pts[i].x > maxX) maxX = pts[i].x;
+    if (pts[i].y < minY) minY = pts[i].y;
+    if (pts[i].y > maxY) maxY = pts[i].y;
+    if (i < pts.length - 1) totalLen += distance(pts[i], pts[i + 1]);
+  }
 
-  for (let i = 1; i < points.length; i++) {
-    pathLen += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
-    if (lenSq > 1) {
-      const t = Math.max(0, Math.min(1, ((points[i].x - start.x) * dx + (points[i].y - start.y) * dy) / lenSq));
-      const dev = Math.hypot(points[i].x - (start.x + t * dx), points[i].y - (start.y + t * dy));
-      if (dev > maxDev) maxDev = dev;
+  const diag = Math.hypot(maxX - minX, maxY - minY);
+  const direct = distance(first, last);
+  const isClosed = pts.length >= 6 && (direct < Math.max(36, diag * 0.2) || direct / Math.max(1, totalLen) < 0.14);
+
+  if (isClosed) {
+    // Check if near-circle -> 12-gon approximation
+    let cx = 0, cy = 0;
+    pts.forEach((p) => { cx += p.x; cy += p.y; });
+    cx /= pts.length;
+    cy /= pts.length;
+    const radii = pts.map((p) => Math.hypot(p.x - cx, p.y - cy));
+    const avgR = radii.reduce((a, b) => a + b, 0) / radii.length;
+    const stdR = Math.sqrt(radii.reduce((s, r) => s + (r - avgR) ** 2, 0) / radii.length);
+    const w = maxX - minX;
+    const h = maxY - minY;
+
+    if (avgR > 16 && stdR / avgR < 0.15 && Math.abs(w - h) < Math.max(w, h) * 0.35) {
+      const segs = 12;
+      const circlePts: Vector2D[] = [];
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        circlePts.push({ x: cx + (w / 2) * Math.cos(a), y: cy + (h / 2) * Math.sin(a) });
+      }
+      return circlePts.map((p, i) => ({
+        p1: p,
+        p2: circlePts[(i + 1) % segs],
+        dashed,
+        strokeColor,
+      }));
+    }
+
+    // Farthest-point closed loop split
+    let farIdx = 1;
+    let maxD = -1;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const d = distance(first, pts[i]);
+      if (d > maxD) {
+        maxD = d;
+        farIdx = i;
+      }
+    }
+    const eps = clamp(diag * 0.045, 10, 24);
+    const h1 = douglasPeucker(pts.slice(0, farIdx + 1), eps);
+    const h2 = douglasPeucker(pts.slice(farIdx), eps);
+    const rawLoop = [...h1.slice(0, -1), ...h2.slice(0, -1)];
+
+    const corners: Vector2D[] = [];
+    for (const p of rawLoop) {
+      if (corners.length === 0 || distance(corners[corners.length - 1], p) > 18) {
+        corners.push(p);
+      }
+    }
+    if (corners.length > 2 && distance(corners[0], corners[corners.length - 1]) < 20) {
+      corners.pop();
+    }
+
+    if (corners.length >= 3) {
+      return corners.map((p, i) => ({
+        p1: p,
+        p2: corners[(i + 1) % corners.length],
+        dashed,
+        strokeColor,
+      }));
     }
   }
 
-  // Filter out accidental mouse micro-ticks (< 16px)
-  if (pathLen < 16 && chordLen < 16) return [];
-
-  // If the stroke is a single intended edge (slight human hand wobble along segment)
-  if (chordLen > 24 && maxDev < Math.max(24, chordLen * 0.16) && pathLen < chordLen * 1.25) {
-    return [{ p1: start, p2: end }];
+  // Open polyline or multi-corner stroke
+  if (direct > 18 && direct / Math.max(1, totalLen) > 0.87) {
+    return [{ p1: first, p2: last, dashed, strokeColor }];
   }
 
-  // Multi-corner continuous stroke: use adaptive RDP tolerance, then merge near-collinear bends
-  const tol = Math.max(20, Math.min(35, pathLen * 0.06));
-  const simplified = simplifyPolyline(points, tol);
-
-  // Merge consecutive points whose interior turn angle is < 35 degrees
-  const merged: Vector2D[] = [simplified[0]];
-  for (let i = 1; i < simplified.length - 1; i++) {
-    const prev = merged[merged.length - 1];
-    const curr = simplified[i];
-    const next = simplified[i + 1];
-
-    const v1x = curr.x - prev.x;
-    const v1y = curr.y - prev.y;
-    const v2x = next.x - curr.x;
-    const v2y = next.y - curr.y;
-    const l1 = Math.hypot(v1x, v1y);
-    const l2 = Math.hypot(v2x, v2y);
-
-    if (l1 < 22 || l2 < 22) continue;
-
-    const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
-    const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI;
-    if (angleDeg >= 35) {
-      merged.push(curr);
-    }
-  }
-  merged.push(simplified[simplified.length - 1]);
-
-  const edges: Array<{ p1: Vector2D; p2: Vector2D }> = [];
-  for (let i = 0; i < merged.length - 1; i++) {
-    if (Math.hypot(merged[i + 1].x - merged[i].x, merged[i + 1].y - merged[i].y) >= 18) {
-      edges.push({ p1: merged[i], p2: merged[i + 1] });
+  const simplified = douglasPeucker(pts, clamp(diag * 0.045, 12, 24));
+  const edges: RawEdge[] = [];
+  for (let i = 0; i < simplified.length - 1; i++) {
+    if (distance(simplified[i], simplified[i + 1]) > 14) {
+      edges.push({ p1: simplified[i], p2: simplified[i + 1], dashed, strokeColor });
     }
   }
   return edges;
 }
 
 /**
- * Extracts clean topological graph (clustered vertices + edges) and geometric intent
- * directly from user's drawing objects.
+ * Sort vertices counterclockwise around their 2D centroid.
+ */
+function sortCCW(verts: SketchVertex2D[]): SketchVertex2D[] {
+  if (verts.length < 3) return verts;
+  const cx = verts.reduce((s, v) => s + v.x, 0) / verts.length;
+  const cy = verts.reduce((s, v) => s + v.y, 0) / verts.length;
+  return [...verts].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+}
+
+/**
+ * Project point P onto segment AB and return parameter t in [0, 1] and perpendicular distance.
+ */
+function projectPointToSegment(p: Vector2D, a: Vector2D, b: Vector2D): { t: number; dist: number } {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-6) return { t: 0, dist: distance(p, a) };
+  const rawT = ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2;
+  const t = clamp(rawT, 0, 1);
+  const proj = { x: a.x + t * dx, y: a.y + t * dy };
+  return { t, dist: distance(p, proj) };
+}
+
+/**
+ * Find minimal chordless cycles (length 3..6) in an undirected graph for automatic face generation.
+ */
+function findMinimalFaceCycles(nodeIds: string[], segments: SketchSegment2D[], maxLen = 6): string[][] {
+  const adj = new Map<string, string[]>();
+  nodeIds.forEach((id) => adj.set(id, []));
+  segments.forEach((s) => {
+    adj.get(s.p1Id)?.push(s.p2Id);
+    adj.get(s.p2Id)?.push(s.p1Id);
+  });
+
+  const seenKeys = new Set<string>();
+  const cycles: string[][] = [];
+
+  for (const s of segments) {
+    // BFS from s.p1Id to s.p2Id without using direct edge (p1Id, p2Id)
+    const queue: string[][] = [[s.p1Id]];
+    const visited = new Set<string>([s.p1Id]);
+    let foundPath: string[] | null = null;
+
+    while (queue.length > 0 && !foundPath) {
+      const path = queue.shift()!;
+      if (path.length >= maxLen) continue;
+      const tail = path[path.length - 1];
+      const neighbors = adj.get(tail) || [];
+
+      for (const nxt of neighbors) {
+        if (tail === s.p1Id && nxt === s.p2Id) continue;
+        if (nxt === s.p2Id && path.length >= 2) {
+          foundPath = [...path, s.p2Id];
+          break;
+        }
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push([...path, nxt]);
+        }
+      }
+    }
+
+    if (foundPath && foundPath.length >= 3 && foundPath.length <= maxLen) {
+      const key = [...foundPath].sort().join('|');
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        cycles.push(foundPath);
+      }
+    }
+  }
+
+  return cycles;
+}
+
+/**
+ * Compute convex hull (Andrew's monotone chain) in 2D to separate outer polygon perimeter from interior points.
+ */
+function convexHull2D(verts: SketchVertex2D[]): SketchVertex2D[] {
+  if (verts.length <= 3) return sortCCW(verts);
+  const pts = [...verts].sort((a, b) => (a.x !== b.x ? a.x - b.x : a.y - b.y));
+  const cross = (o: SketchVertex2D, a: SketchVertex2D, b: SketchVertex2D) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+  const lower: SketchVertex2D[] = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: SketchVertex2D[] = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  upper.pop();
+  lower.pop();
+  return lower.concat(upper);
+}
+
+/**
+ * Checks whether a set of 4 vertices forms a clean parallelogram (two pairs of parallel opposite edges).
+ */
+function isParallelogram4(quad: SketchVertex2D[]): boolean {
+  if (quad.length !== 4) return false;
+  const e01 = { x: quad[1].x - quad[0].x, y: quad[1].y - quad[0].y };
+  const e32 = { x: quad[2].x - quad[3].x, y: quad[2].y - quad[3].y };
+  const e12 = { x: quad[2].x - quad[1].x, y: quad[2].y - quad[1].y };
+  const e03 = { x: quad[3].x - quad[0].x, y: quad[3].y - quad[0].y };
+
+  const cosParallel = (a: Vector2D, b: Vector2D) => {
+    const la = Math.hypot(a.x, a.y) || 1;
+    const lb = Math.hypot(b.x, b.y) || 1;
+    return Math.abs((a.x * b.x + a.y * b.y) / (la * lb));
+  };
+
+  return cosParallel(e01, e32) > 0.92 && cosParallel(e12, e03) > 0.92;
+}
+
+/**
+ * Extract exact 2D vertices, edges, and topological classification from user objects.
  */
 export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSketchGeometry {
-  if (!objects || objects.length === 0) {
-    const basePts: ExtractedVertex[] = [
-      { id: 'pt_A', label: 'A', x: 450, y: 500, role: 'base' },
-      { id: 'pt_B', label: 'B', x: 750, y: 500, role: 'base' },
-      { id: 'pt_C', label: 'C', x: 600, y: 580, role: 'base' },
-    ];
-    const topPts: ExtractedVertex[] = [
-      { id: "pt_A'", label: "A'", x: 450, y: 220, role: 'top_base' },
-      { id: "pt_B'", label: "B'", x: 750, y: 220, role: 'top_base' },
-      { id: "pt_C'", label: "C'", x: 600, y: 300, role: 'top_base' },
-    ];
+  const emptyBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, width: 0, height: 0, centerX: 0, centerY: 0 };
 
+  if (!objects || objects.length === 0) {
     return {
-      vertices: [...basePts, ...topPts],
+      vertices: [],
       segments: [],
-      shapeName: "Hình lăng trụ đứng tam giác ABC.A'B'C'",
-      detectedType: 'prism',
-      isPrism: true,
-      topBaseVertices: topPts,
-      bottomBaseVertices: basePts,
-      baseVertices: basePts,
+      apexVertex: null,
+      baseVertices: [],
       auxiliaryVertices: [],
-      isClosedPolygon: true,
-      centroid: { x: 600, y: 520 },
+      boundingBox: emptyBox,
+      isPlane: false,
+      isPrism: false,
+      shapeName: 'Trống',
     };
   }
 
-  interface RawLine {
-    p1: Vector2D;
-    p2: Vector2D;
-    dashed: boolean;
-    color: string;
-  }
-  const rawLines: RawLine[] = [];
-  let explicitPlaneDetected = false;
-  let explicitPlaneVerts: Vector2D[] = [];
-  let singleClosedShapeVerts: Vector2D[] = [];
-  let isCircleShape = false;
-  let shapeCount = 0;
-  let lineOrStrokeCount = 0;
+  const rawEdges: RawEdge[] = [];
+  let hasExplicitPlane = false;
 
   objects.forEach((obj) => {
-    if (obj.type === 'shape' && obj.shapeType === 'line') {
-      lineOrStrokeCount++;
-      const p1 = { x: obj.transform.x, y: obj.transform.y };
-      const p2 = { x: obj.params.x2 ?? obj.transform.x + 50, y: obj.params.y2 ?? obj.transform.y + 50 };
-      const isDashed =
-        obj.strokePattern === 'dashed' ||
-        (obj.stroke?.dashArray && obj.stroke.dashArray.length > 0) ||
-        (obj.params as any).dashed === true;
-      if (Math.hypot(p2.x - p1.x, p2.y - p1.y) >= 16) {
-        rawLines.push({ p1, p2, dashed: !!isDashed, color: obj.stroke?.color || '#0284c7' });
+    if (!obj || obj.visible === false || obj.type === 'text') return;
+
+    const isObjDashed =
+      obj.strokePattern === 'dashed' ||
+      obj.strokePattern === 'dotted' ||
+      (obj.type === 'shape' && obj.params?.dashed === true);
+    const color = obj.stroke?.color;
+
+    if (obj.type === 'freehand_stroke') {
+      const pts = obj.rawPoints || obj.smoothedPoints || [];
+      rawEdges.push(...extractCleanEdgesFromStroke(pts, isObjDashed, color));
+      return;
+    }
+
+    if (obj.type === 'bezier_path' && obj.nodes?.length >= 2) {
+      const n = obj.nodes;
+      for (let i = 0; i < n.length - 1; i++) {
+        rawEdges.push({ p1: { x: n[i].x, y: n[i].y }, p2: { x: n[i + 1].x, y: n[i + 1].y }, dashed: isObjDashed, strokeColor: color });
       }
-    } else if (obj.type === 'shape' && obj.shapeType === 'rect') {
-      shapeCount++;
-      const x = obj.transform.x;
-      const y = obj.transform.y;
-      const w = Math.max(20, obj.params.width || 100);
-      const h = Math.max(20, obj.params.height || 80);
-      const verts: Vector2D[] = [
-        { x, y },
-        { x: x + w, y },
-        { x: x + w, y: y + h },
-        { x, y: y + h },
-      ];
-      singleClosedShapeVerts = verts;
-      for (let i = 0; i < verts.length; i++) {
-        rawLines.push({ p1: verts[i], p2: verts[(i + 1) % verts.length], dashed: false, color: obj.stroke?.color || '#0284c7' });
+      if (obj.isClosed && n.length >= 3) {
+        rawEdges.push({ p1: { x: n[n.length - 1].x, y: n[n.length - 1].y }, p2: { x: n[0].x, y: n[0].y }, dashed: isObjDashed, strokeColor: color });
       }
-    } else if (obj.type === 'shape' && obj.shapeType === 'circle') {
-      shapeCount++;
-      isCircleShape = true;
-      const cx = obj.transform.x;
-      const cy = obj.transform.y;
-      const r = Math.max(15, obj.params.radius || 60);
-      const segs = 16;
-      const verts: Vector2D[] = [];
-      for (let i = 0; i < segs; i++) {
-        const a = (i / segs) * Math.PI * 2;
-        verts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+      return;
+    }
+
+    if (obj.type === 'precision_geometry') {
+      const { geomType, mathData } = obj;
+      if ((geomType === 'segment' || geomType === 'line') && mathData.p1 && mathData.p2) {
+        rawEdges.push({ p1: mathData.p1, p2: mathData.p2, dashed: isObjDashed, strokeColor: color });
+      } else if (geomType === 'circle' && mathData.center && mathData.radius) {
+        const segs = 12;
+        const cPts: Vector2D[] = [];
+        for (let i = 0; i < segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          cPts.push({ x: mathData.center.x + mathData.radius * Math.cos(a), y: mathData.center.y + mathData.radius * Math.sin(a) });
+        }
+        cPts.forEach((p, i) => rawEdges.push({ p1: p, p2: cPts[(i + 1) % segs], dashed: isObjDashed, strokeColor: color }));
       }
-      singleClosedShapeVerts = verts;
-      for (let i = 0; i < verts.length; i++) {
-        rawLines.push({ p1: verts[i], p2: verts[(i + 1) % verts.length], dashed: false, color: obj.stroke?.color || '#0284c7' });
+      return;
+    }
+
+    if (obj.type === 'shape') {
+      if (obj.name.toLowerCase().includes('mặt phẳng') || obj.id.toLowerCase().includes('plane')) {
+        hasExplicitPlane = true;
       }
-    } else if (obj.type === 'shape' && (obj.shapeType === 'polygon' || (obj.shapeType as any) === 'triangle')) {
-      shapeCount++;
-      const p = obj.params;
-      const polyVerts: Vector2D[] = Array.isArray((p as any).vertices) ? (p as any).vertices : [];
-      if (polyVerts.length >= 3) singleClosedShapeVerts = polyVerts;
-      for (let i = 0; i < polyVerts.length; i++) {
-        rawLines.push({
-          p1: polyVerts[i],
-          p2: polyVerts[(i + 1) % polyVerts.length],
-          dashed: false,
-          color: obj.stroke?.color || '#0284c7',
-        });
-      }
-      if (obj.name?.toLowerCase().includes('mặt phẳng') || obj.name?.includes('(P)')) {
-        explicitPlaneDetected = true;
-        if (polyVerts.length >= 3) explicitPlaneVerts = polyVerts;
-      }
-    } else if (obj.type === 'freehand_stroke') {
-      lineOrStrokeCount++;
-      const pts = obj.smoothedPoints || obj.rawPoints;
-      const isDashed =
-        obj.strokePattern === 'dashed' ||
-        (obj.stroke?.dashArray && obj.stroke.dashArray.length > 0);
-      const cleanEdges = extractCleanEdgesFromStroke(pts);
-      cleanEdges.forEach((e) => {
-        rawLines.push({
-          p1: e.p1,
-          p2: e.p2,
-          dashed: !!isDashed,
-          color: obj.stroke?.color || '#0284c7',
-        });
-      });
-    } else if (obj.type === 'text') {
-      const txt = (obj as any).text?.trim().toUpperCase() || '';
-      if (txt.includes('(P)') || txt.includes('(Q)')) {
-        explicitPlaneDetected = true;
+
+      if (obj.shapeType === 'line') {
+        const x1 = obj.params.x1 ?? obj.transform.x;
+        const y1 = obj.params.y1 ?? obj.transform.y;
+        const x2 = obj.params.x2 ?? x1 + 100;
+        const y2 = obj.params.y2 ?? y1;
+        rawEdges.push({ p1: { x: x1, y: y1 }, p2: { x: x2, y: y2 }, dashed: isObjDashed, strokeColor: color });
+      } else if (obj.shapeType === 'rect' || obj.shapeType === 'rounded_rect') {
+        const x = obj.transform.x;
+        const y = obj.transform.y;
+        const w = obj.params.width || 120;
+        const h = obj.params.height || 80;
+        const corners: Vector2D[] = [
+          { x, y },
+          { x: x + w, y },
+          { x: x + w, y: y + h },
+          { x, y: y + h },
+        ];
+        corners.forEach((c, i) =>
+          rawEdges.push({ p1: c, p2: corners[(i + 1) % 4], dashed: isObjDashed, strokeColor: color })
+        );
+      } else if (obj.shapeType === 'polygon' || (obj as any).shapeType === 'triangle') {
+        const verts = obj.params.vertices;
+        if (verts && verts.length >= 3) {
+          verts.forEach((v, i) =>
+            rawEdges.push({
+              p1: v,
+              p2: verts[(i + 1) % verts.length],
+              dashed: isObjDashed,
+              strokeColor: color,
+              fromPlaneShape: hasExplicitPlane,
+            })
+          );
+        } else {
+          const cx = obj.transform.x;
+          const cy = obj.transform.y;
+          const r = obj.params.radius || 75;
+          const sides = obj.params.sides || 3;
+          const cPts: Vector2D[] = [];
+          for (let i = 0; i < sides; i++) {
+            const a = (i / sides) * Math.PI * 2 - Math.PI / 2;
+            cPts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+          }
+          cPts.forEach((v, i) =>
+            rawEdges.push({ p1: v, p2: cPts[(i + 1) % cPts.length], dashed: isObjDashed, strokeColor: color })
+          );
+        }
+      } else if (obj.shapeType === 'circle' || obj.shapeType === 'ellipse') {
+        const cx = obj.transform.x;
+        const cy = obj.transform.y;
+        const rx = obj.params.radiusX || obj.params.radius || 70;
+        const ry = obj.params.radiusY || obj.params.radius || 70;
+        const segs = 12;
+        const cPts: Vector2D[] = [];
+        for (let i = 0; i < segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          cPts.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
+        }
+        cPts.forEach((v, i) =>
+          rawEdges.push({ p1: v, p2: cPts[(i + 1) % segs], dashed: isObjDashed, strokeColor: color })
+        );
       }
     }
   });
 
-  // FAST PATH 1: Explicit Plane (P) with user-drawn lines
-  if (explicitPlaneDetected && explicitPlaneVerts.length >= 4) {
-    const planeCentroid = {
-      x: explicitPlaneVerts.reduce((s, v) => s + v.x, 0) / explicitPlaneVerts.length,
-      y: explicitPlaneVerts.reduce((s, v) => s + v.y, 0) / explicitPlaneVerts.length,
-    };
-    const baseVertices: ExtractedVertex[] = explicitPlaneVerts.slice(0, 4).map((pt, idx) => ({
-      id: `pt_P${idx + 1}`,
-      label: `P${idx + 1}`,
-      x: pt.x,
-      y: pt.y,
-      role: 'base' as const,
-    }));
-    const planeEdgeSet = new Set<string>();
-    for (let i = 0; i < explicitPlaneVerts.length; i++) {
-      const a = explicitPlaneVerts[i];
-      const b = explicitPlaneVerts[(i + 1) % explicitPlaneVerts.length];
-      planeEdgeSet.add(`${Math.round(a.x)},${Math.round(a.y)}-${Math.round(b.x)},${Math.round(b.y)}`);
-    }
-    const extraLines = rawLines.filter((l) => {
-      const k1 = `${Math.round(l.p1.x)},${Math.round(l.p1.y)}-${Math.round(l.p2.x)},${Math.round(l.p2.y)}`;
-      const k2 = `${Math.round(l.p2.x)},${Math.round(l.p2.y)}-${Math.round(l.p1.x)},${Math.round(l.p1.y)}`;
-      return !planeEdgeSet.has(k1) && !planeEdgeSet.has(k2);
-    });
-
+  if (rawEdges.length === 0) {
     return {
-      vertices: baseVertices,
+      vertices: [],
       segments: [],
-      shapeName: 'Mặt phẳng (P) & Hệ đường thẳng theo nét vẽ',
-      detectedType: 'plane',
-      isPlane: true,
-      baseVertices,
+      apexVertex: null,
+      baseVertices: [],
       auxiliaryVertices: [],
-      isClosedPolygon: true,
-      centroid: planeCentroid,
-      rawExtraSegments: extraLines,
+      boundingBox: emptyBox,
+      isPlane: false,
+      isPrism: false,
+      shapeName: 'Nét vẽ tự do',
     };
   }
 
-  // FAST PATH 2: Single 2D Closed Profile (Polygon, Rect, Triangle, Circle)
-  if (shapeCount === 1 && lineOrStrokeCount === 0 && singleClosedShapeVerts.length >= 3) {
-    const centroid = {
-      x: singleClosedShapeVerts.reduce((acc, p) => acc + p.x, 0) / singleClosedShapeVerts.length,
-      y: singleClosedShapeVerts.reduce((acc, p) => acc + p.y, 0) / singleClosedShapeVerts.length,
-    };
-    const baseVertices: ExtractedVertex[] = singleClosedShapeVerts.map((pt, idx) => ({
-      id: `pt_${isCircleShape ? `C${idx}` : ALPHABET[idx] || `V${idx + 1}`}`,
-      label: isCircleShape ? `C${idx}` : ALPHABET[idx] || `V${idx + 1}`,
-      x: pt.x,
-      y: pt.y,
-      role: 'base' as const,
-    }));
+  // Compute global drawing bounding box to derive adaptive vertex welding radius
+  let gMinX = Infinity, gMaxX = -Infinity, gMinY = Infinity, gMaxY = -Infinity;
+  rawEdges.forEach((e) => {
+    gMinX = Math.min(gMinX, e.p1.x, e.p2.x);
+    gMaxX = Math.max(gMaxX, e.p1.x, e.p2.x);
+    gMinY = Math.min(gMinY, e.p1.y, e.p2.y);
+    gMaxY = Math.max(gMaxY, e.p1.y, e.p2.y);
+  });
+  const gDiag = Math.hypot(gMaxX - gMinX, gMaxY - gMinY);
+  const clusterRadius = clamp(gDiag * 0.045, 18, 30);
 
-    return {
-      vertices: baseVertices,
-      segments: [],
-      shapeName: isCircleShape
-        ? 'Hình trụ đứng (từ Đường tròn vẽ tay)'
-        : `Khối lăng trụ đáy ${baseVertices.length} cạnh (${baseVertices.map((v) => v.label).join('')})`,
-      detectedType: 'prism',
-      isPrism: true,
-      isCircle: isCircleShape,
-      baseVertices,
-      auxiliaryVertices: [],
-      isClosedPolygon: true,
-      centroid,
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // GRAPH-BASED CLUSTERING & STRAY TICK FILTERING
-  // -------------------------------------------------------------------------
-  if (rawLines.length === 0) {
-    return extractSketchGeometry([]);
-  }
-
-  // Cluster endpoints within 36px into shared graph nodes (computing cluster centroid!)
-  interface ClusterNode {
-    x: number;
-    y: number;
-    count: number;
-  }
-  const clusters: ClusterNode[] = [];
-  const clusterRadius = 36;
-
+  // Cluster endpoints into clean unique vertices
+  const clusters: { x: number; y: number; count: number }[] = [];
   const assignCluster = (pt: Vector2D): number => {
     let bestIdx = -1;
     let bestDist = clusterRadius;
-    clusters.forEach((c, idx) => {
-      const d = Math.hypot(c.x - pt.x, c.y - pt.y);
+    for (let i = 0; i < clusters.length; i++) {
+      const d = Math.hypot(pt.x - clusters[i].x, pt.y - clusters[i].y);
       if (d < bestDist) {
         bestDist = d;
-        bestIdx = idx;
+        bestIdx = i;
       }
-    });
+    }
     if (bestIdx >= 0) {
       const c = clusters[bestIdx];
       c.x = (c.x * c.count + pt.x) / (c.count + 1);
@@ -398,551 +483,964 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
     return clusters.length - 1;
   };
 
-  interface GraphEdge {
+  interface ClusterEdge {
     u: number;
     v: number;
     dashed: boolean;
-    color: string;
+    strokeColor?: string;
+    fromPlaneShape?: boolean;
   }
-  const allEdges: GraphEdge[] = [];
-  rawLines.forEach((l) => {
-    const u = assignCluster(l.p1);
-    const v = assignCluster(l.p2);
-    if (u !== v) {
-      const dup = allEdges.find((e) => (e.u === u && e.v === v) || (e.u === v && e.v === u));
-      if (!dup) {
-        allEdges.push({ u, v, dashed: l.dashed, color: l.color });
-      }
+
+  const edgeMap = new Map<string, ClusterEdge>();
+  rawEdges.forEach((e) => {
+    if (distance(e.p1, e.p2) < 8) return;
+    const u = assignCluster(e.p1);
+    const v = assignCluster(e.p2);
+    if (u === v) return;
+    const key = u < v ? `${u}_${v}` : `${v}_${u}`;
+    const existing = edgeMap.get(key);
+    if (existing) {
+      existing.dashed = existing.dashed || e.dashed;
+      existing.fromPlaneShape = existing.fromPlaneShape || e.fromPlaneShape;
+    } else {
+      edgeMap.set(key, { u, v, dashed: e.dashed, strokeColor: e.strokeColor, fromPlaneShape: e.fromPlaneShape });
     }
   });
 
-  // Extract Connected Components and isolate main connected figure (ignores stray tiny side strokes!)
-  const visited = new Set<number>();
-  const components: number[][] = [];
-  for (let i = 0; i < clusters.length; i++) {
-    if (visited.has(i)) continue;
-    const comp: number[] = [];
-    const queue = [i];
-    visited.add(i);
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      comp.push(cur);
-      allEdges.forEach((e) => {
-        const nb = e.u === cur ? e.v : e.v === cur ? e.u : -1;
-        if (nb >= 0 && !visited.has(nb)) {
-          visited.add(nb);
-          queue.push(nb);
-        }
-      });
-    }
-    components.push(comp);
+  const graphEdges = Array.from(edgeMap.values());
+  if (clusters.length < 2 || graphEdges.length === 0) {
+    return {
+      vertices: [],
+      segments: [],
+      apexVertex: null,
+      baseVertices: [],
+      auxiliaryVertices: [],
+      boundingBox: emptyBox,
+      isPlane: false,
+      isPrism: false,
+      shapeName: 'Chưa đủ nét nối kín',
+    };
   }
 
-  // Largest connected component (by node count / edge count)
-  components.sort((a, b) => b.length - a.length);
-  const mainCompSet = new Set(components[0] || []);
-
-  const filteredLines: RawLine[] = [];
-  allEdges.forEach((e) => {
-    if (mainCompSet.has(e.u) && mainCompSet.has(e.v)) {
-      filteredLines.push({
-        p1: { x: clusters[e.u].x, y: clusters[e.u].y },
-        p2: { x: clusters[e.v].x, y: clusters[e.v].y },
-        dashed: e.dashed,
-        color: e.color,
-      });
-    }
+  // Adjacency map
+  const adj = new Map<number, number[]>();
+  clusters.forEach((_, i) => adj.set(i, []));
+  graphEdges.forEach((e) => {
+    adj.get(e.u)?.push(e.v);
+    adj.get(e.v)?.push(e.u);
   });
 
-  const mainPoints: Vector2D[] = Array.from(mainCompSet).map((idx) => ({
-    x: clusters[idx].x,
-    y: clusters[idx].y,
+  // Build vertex objects initially
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  clusters.forEach((c) => {
+    if (c.x < minX) minX = c.x;
+    if (c.x > maxX) maxX = c.x;
+    if (c.y < minY) minY = c.y;
+    if (c.y > maxY) maxY = c.y;
+  });
+  const boundingBox = {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    width: Math.max(maxX - minX, 1),
+    height: Math.max(maxY - minY, 1),
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2,
+  };
+
+  const rawVertices: SketchVertex2D[] = clusters.map((c, idx) => ({
+    id: `v_${idx}`,
+    label: getLabelForIdx(idx),
+    x: c.x,
+    y: c.y,
   }));
 
-  if (mainPoints.length < 3) {
-    return extractSketchGeometry([]);
-  }
+  const segments: SketchSegment2D[] = graphEdges.map((e) => ({
+    p1Id: rawVertices[e.u].id,
+    p2Id: rawVertices[e.v].id,
+    dashed: e.dashed,
+    strokeColor: e.strokeColor,
+  }));
 
-  // Analyze vertical/lateral pillars on the CLEAN main graph
-  interface Pillar {
-    top: Vector2D;
-    bottom: Vector2D;
-    isDashed: boolean;
-    color: string;
-  }
-  const pillars: Pillar[] = [];
-  filteredLines.forEach((l) => {
-    const dy = Math.abs(l.p1.y - l.p2.y);
-    const dx = Math.abs(l.p1.x - l.p2.x);
-    if (dy > 45 && dy > dx * 0.85) {
-      const topPt = l.p1.y < l.p2.y ? l.p1 : l.p2;
-      const botPt = l.p1.y < l.p2.y ? l.p2 : l.p1;
-      pillars.push({ top: topPt, bottom: botPt, isDashed: l.dashed, color: l.color });
-    }
-  });
-
-  const topPillarClusters: Vector2D[] = [];
-  const botPillarClusters: Vector2D[] = [];
-  pillars.forEach((p) => {
-    if (!topPillarClusters.some((c) => Math.hypot(c.x - p.top.x, c.y - p.top.y) < 34)) {
-      topPillarClusters.push(p.top);
-    }
-    if (!botPillarClusters.some((c) => Math.hypot(c.x - p.bottom.x, c.y - p.bottom.y) < 34)) {
-      botPillarClusters.push(p.bottom);
-    }
-  });
-
-  let maxTopSpread = 0;
-  for (let i = 0; i < topPillarClusters.length; i++) {
-    for (let j = i + 1; j < topPillarClusters.length; j++) {
-      const d = Math.hypot(topPillarClusters[i].x - topPillarClusters[j].x, topPillarClusters[i].y - topPillarClusters[j].y);
-      if (d > maxTopSpread) maxTopSpread = d;
-    }
-  }
-
-  const minY = Math.min(...mainPoints.map((p) => p.y));
-  const maxY = Math.max(...mainPoints.map((p) => p.y));
-  const minX = Math.min(...mainPoints.map((p) => p.x));
-  const maxX = Math.max(...mainPoints.map((p) => p.x));
-  const heightSpan = Math.max(1, maxY - minY);
-  const widthSpan = Math.max(1, maxX - minX);
-
-  const isPrismTopology = topPillarClusters.length >= 2 && botPillarClusters.length >= 2 && maxTopSpread > 35;
-  const isPyramidTopology = !isPrismTopology && pillars.length >= 2 && topPillarClusters.length <= 2 && maxTopSpread <= 35 && mainPoints.length >= 4;
-  const isPlaneTopology =
-    explicitPlaneDetected ||
-    (!isPrismTopology && !isPyramidTopology && mainPoints.length >= 4 && mainPoints.length <= 10 && widthSpan > heightSpan * 1.3 && pillars.length <= 1);
-
-  let detectedType: ExtractedSketchGeometry['detectedType'] = 'custom_wireframe';
-  if (isPlaneTopology) detectedType = 'plane';
-  else if (isPrismTopology) detectedType = topPillarClusters.length >= 4 || botPillarClusters.length >= 4 ? 'cuboid' : 'prism';
-  else if (isPyramidTopology) detectedType = 'pyramid';
-
-  const extractedVerts: ExtractedVertex[] = [];
-  let baseVertices: ExtractedVertex[] = [];
-  let topBaseVertices: ExtractedVertex[] = [];
-  let apexVertex: ExtractedVertex | undefined = undefined;
-  let slantOffset = { dx: 0, dy: 0 };
-
-  if (detectedType === 'prism' || detectedType === 'cuboid') {
-    let bottomPts = [...botPillarClusters];
-    if (bottomPts.length < 3) {
-      const midY = minY + heightSpan * 0.45;
-      bottomPts = mainPoints.filter((p) => p.y >= midY);
-    }
-    const botCentroid = {
-      x: bottomPts.reduce((acc, p) => acc + p.x, 0) / Math.max(1, bottomPts.length),
-      y: bottomPts.reduce((acc, p) => acc + p.y, 0) / Math.max(1, bottomPts.length),
-    };
-    bottomPts.sort((a, b) => Math.atan2(a.y - botCentroid.y, a.x - botCentroid.x) - Math.atan2(b.y - botCentroid.y, b.x - botCentroid.x));
-
-    let topPts = [...topPillarClusters];
-    if (topPts.length < 3) {
-      const midY = minY + heightSpan * 0.45;
-      topPts = mainPoints.filter((p) => p.y < midY);
-    }
-    const topCentroid = {
-      x: topPts.reduce((acc, p) => acc + p.x, 0) / Math.max(1, topPts.length),
-      y: topPts.reduce((acc, p) => acc + p.y, 0) / Math.max(1, topPts.length),
-    };
-    topPts.sort((a, b) => Math.atan2(a.y - topCentroid.y, a.x - topCentroid.x) - Math.atan2(b.y - topCentroid.y, b.x - topCentroid.x));
-
-    slantOffset = { dx: topCentroid.x - botCentroid.x, dy: topCentroid.y - botCentroid.y };
-
-    const count = Math.max(3, Math.min(bottomPts.length, topPts.length));
-    bottomPts = bottomPts.slice(0, count);
-    topPts = topPts.slice(0, count);
-
-    baseVertices = bottomPts.map((pt, idx) => {
-      const lbl = ALPHABET[idx] || `A${idx + 1}`;
-      return { id: `pt_${lbl}`, label: lbl, x: pt.x, y: pt.y, role: 'base' as const };
-    });
-
-    topBaseVertices = topPts.map((pt, idx) => {
-      const baseLbl = baseVertices[idx]?.label || ALPHABET[idx];
-      const lbl = `${baseLbl}'`;
-      return { id: `pt_${lbl}`, label: lbl, x: pt.x, y: pt.y, role: 'top_base' as const };
-    });
-
-    extractedVerts.push(...baseVertices, ...topBaseVertices);
-  } else if (detectedType === 'plane') {
-    const planeCentroid = {
-      x: mainPoints.reduce((s, p) => s + p.x, 0) / mainPoints.length,
-      y: mainPoints.reduce((s, p) => s + p.y, 0) / mainPoints.length,
-    };
-    const sortedOuter = [...mainPoints]
-      .sort((a, b) => Math.hypot(b.x - planeCentroid.x, b.y - planeCentroid.y) - Math.hypot(a.x - planeCentroid.x, a.y - planeCentroid.y))
-      .slice(0, 4)
-      .sort((a, b) => Math.atan2(a.y - planeCentroid.y, a.x - planeCentroid.x) - Math.atan2(b.y - planeCentroid.y, b.x - planeCentroid.x));
-
-    baseVertices = sortedOuter.map((pt, idx) => ({
-      id: `pt_P${idx + 1}`,
-      label: `P${idx + 1}`,
-      x: pt.x,
-      y: pt.y,
-      role: 'base' as const,
-    }));
-    extractedVerts.push(...baseVertices);
-  } else if (detectedType === 'pyramid') {
-    const apexPt = topPillarClusters[0] || mainPoints.reduce((lowest, p) => (p.y < lowest.y ? p : lowest), mainPoints[0]);
-    apexVertex = { id: 'pt_S', label: 'S', x: apexPt.x, y: apexPt.y, role: 'apex' as const };
-    extractedVerts.push(apexVertex);
-
-    let basePts = botPillarClusters.length >= 3 ? botPillarClusters : mainPoints.filter((p) => p !== apexPt);
-    const botCentroid = {
-      x: basePts.reduce((acc, p) => acc + p.x, 0) / Math.max(1, basePts.length),
-      y: basePts.reduce((acc, p) => acc + p.y, 0) / Math.max(1, basePts.length),
-    };
-    basePts.sort((a, b) => Math.atan2(a.y - botCentroid.y, a.x - botCentroid.x) - Math.atan2(b.y - botCentroid.y, b.x - botCentroid.x));
-
-    baseVertices = basePts.map((pt, idx) => {
-      const lbl = ALPHABET[idx] || `A${idx + 1}`;
-      return { id: `pt_${lbl}`, label: lbl, x: pt.x, y: pt.y, role: 'base' as const };
-    });
-    extractedVerts.push(...baseVertices);
-  } else {
-    // GENERAL CUSTOM WIREFRAME: preserve EVERY exact graph vertex!
-    const centroid2D = {
-      x: mainPoints.reduce((acc, p) => acc + p.x, 0) / mainPoints.length,
-      y: mainPoints.reduce((acc, p) => acc + p.y, 0) / mainPoints.length,
-    };
-    const sorted = [...mainPoints].sort((a, b) => a.y - b.y);
-    baseVertices = sorted.map((pt, idx) => {
-      const lbl = ALPHABET[idx] || `V${idx + 1}`;
-      return { id: `pt_${lbl}`, label: lbl, x: pt.x, y: pt.y, role: 'base' as const };
-    });
-    extractedVerts.push(...baseVertices);
-    void centroid2D;
-  }
-
-  // Map clean edges onto extracted vertices
-  const extractedSegments: ExtractedSegment[] = [];
-  const findClosestVert = (pt: Vector2D) => {
-    let closest = extractedVerts[0];
-    let minDist = Infinity;
-    extractedVerts.forEach((ev) => {
-      const d = Math.hypot(ev.x - pt.x, ev.y - pt.y);
-      if (d < minDist) {
-        minDist = d;
-        closest = ev;
+  // Anchor any degree-1 interior / midpoint vertex onto a supporting segment
+  clusters.forEach((c, idx) => {
+    if ((adj.get(idx)?.length || 0) !== 1) return;
+    let bestEdge: { p1Id: string; p2Id: string; t: number; dist: number } | null = null;
+    for (const e of graphEdges) {
+      if (e.u === idx || e.v === idx) continue;
+      const proj = projectPointToSegment(c, clusters[e.u], clusters[e.v]);
+      if (proj.t > 0.08 && proj.t < 0.92 && proj.dist < 18) {
+        if (!bestEdge || proj.dist < bestEdge.dist) {
+          bestEdge = { p1Id: rawVertices[e.u].id, p2Id: rawVertices[e.v].id, t: proj.t, dist: proj.dist };
+        }
       }
-    });
-    return closest;
-  };
+    }
+    if (bestEdge) {
+      rawVertices[idx].anchorEdge = { p1Id: bestEdge.p1Id, p2Id: bestEdge.p2Id, t: bestEdge.t };
+      rawVertices[idx].isAuxiliary = true;
+    }
+  });
 
-  filteredLines.forEach((l) => {
-    const v1 = findClosestVert(l.p1);
-    const v2 = findClosestVert(l.p2);
-    if (v1 && v2 && v1.id !== v2.id) {
-      const exists = extractedSegments.some(
-        (es) => (es.v1Id === v1.label && es.v2Id === v2.label) || (es.v1Id === v2.label && es.v2Id === v1.label)
-      );
-      if (!exists) {
-        extractedSegments.push({
-          id: `seg_${v1.label}${v2.label}`,
-          v1Id: v1.label,
-          v2Id: v2.label,
-          dashed: l.dashed,
-          color: l.color,
-          label: `${v1.label}${v2.label}`,
+  // Find minimal cycles across full graph
+  const faceCycles = findMinimalFaceCycles(
+    rawVertices.map((v) => v.id),
+    segments,
+    8
+  );
+
+  // =========================================================================
+  // CLASSIFICATION 1: PLANE (P) + SPATIAL / PERPENDICULAR / PIERCING LINES
+  // Check BEFORE Prism so Plane + 2 lines never turns into a Prism!
+  // =========================================================================
+  const quadCycles = faceCycles.filter((c) => c.length === 4);
+  if (quadCycles.length === 1) {
+    const qVerts = quadCycles[0].map((id) => rawVertices.find((v) => v.id === id)!);
+    const qSet = new Set(quadCycles[0]);
+    const extraVertices = rawVertices.filter((v) => !qSet.has(v.id));
+    const extraLoops = faceCycles.filter((c) => c.some((id) => !qSet.has(id)));
+    const allExtraAreOpenTips = extraLoops.length === 0;
+
+    // Recognize Plane (P) if explicit Plane shape, OR single parallelogram + open lines/tips
+    if (hasExplicitPlane || (extraVertices.length > 0 && isParallelogram4(qVerts) && allExtraAreOpenTips)) {
+      const sortedBase = sortCCW(qVerts);
+      sortedBase.forEach((v, i) => {
+        v.label = getLabelForIdx(i);
+      });
+      extraVertices.forEach((v, i) => {
+        v.isAuxiliary = true;
+        v.label = i === 0 ? 'M' : i === 1 ? 'N' : `K${i}`;
+      });
+      return {
+        vertices: [...sortedBase, ...extraVertices],
+        segments,
+        apexVertex: null,
+        baseVertices: sortedBase,
+        auxiliaryVertices: extraVertices,
+        boundingBox,
+        isPlane: true,
+        isPrism: false,
+        shapeName: `Mặt phẳng (${sortedBase.map((v) => v.label).join('')})${extraVertices.length ? ' & Đường thẳng' : ''}`,
+        faceCycles,
+      };
+    }
+  }
+
+  // Single flat 2D closed polygon (max degree <= 2) must NEVER be misinterpreted as a 3D wireframe prism
+  const isSingleFlatCycle =
+    faceCycles.length === 1 &&
+    faceCycles[0].length === rawVertices.length &&
+    rawVertices.every((_, idx) => (adj.get(idx)?.length || 0) <= 2);
+
+  // =========================================================================
+  // CLASSIFICATION 2: PRISM / CUBOID / TRUNCATED PYRAMID (FRUSTUM)
+  // Step A: Find strict vertical pillars (|dx| <= |dy| * 0.42, excluding depth diagonals!)
+  // Step B: If < 2 strict vertical pillars, search for parallel oblique/horizontal pillar bundles (>= 3 edges)
+  // =========================================================================
+  interface PillarPair {
+    topIdx: number;
+    botIdx: number;
+    dx: number;
+    dy: number;
+    len: number;
+  }
+
+  let candidatePillars: PillarPair[] = [];
+  if (!isSingleFlatCycle) {
+    graphEdges.forEach((e) => {
+      const pU = clusters[e.u];
+      const pV = clusters[e.v];
+      const dyAbs = Math.abs(pV.y - pU.y);
+      const dxAbs = Math.abs(pV.x - pU.x);
+      // Strict near-vertical filter avoids diagonal depth edges on cubes/pyramids
+      if (dyAbs > 36 && dxAbs <= dyAbs * 0.44) {
+        const topIdx = pU.y < pV.y ? e.u : e.v;
+        const botIdx = pU.y < pV.y ? e.v : e.u;
+        candidatePillars.push({
+          topIdx,
+          botIdx,
+          dx: clusters[topIdx].x - clusters[botIdx].x,
+          dy: clusters[botIdx].y - clusters[topIdx].y,
+          len: Math.hypot(dxAbs, dyAbs),
         });
       }
-    }
-  });
-
-  const baseLabels = baseVertices.map((v) => v.label).join('');
-  let shapeName = '';
-  if (detectedType === 'prism' || detectedType === 'cuboid') {
-    const isOblique = Math.abs(slantOffset.dx) > 40;
-    const prefix = baseVertices.length >= 4 ? `Hình lăng trụ ${baseVertices.length} giác` : `Hình lăng trụ ${isOblique ? 'xiên' : 'đứng'} tam giác`;
-    shapeName = `${prefix} ${baseLabels}.${baseLabels.split('').map((l) => l + "'").join('')}`;
-  } else if (detectedType === 'plane') {
-    shapeName = 'Mặt phẳng (P) & Đường thẳng theo nét vẽ';
-  } else if (detectedType === 'pyramid') {
-    shapeName = `Hình chóp S.${baseLabels}`;
-  } else {
-    shapeName = `Mô hình 3D trực tiếp (${extractedVerts.length} đỉnh, ${extractedSegments.length} cạnh)`;
+    });
   }
 
-  const overallCentroid = {
-    x: baseVertices.reduce((acc, p) => acc + p.x, 0) / Math.max(1, baseVertices.length),
-    y: baseVertices.reduce((acc, p) => acc + p.y, 0) / Math.max(1, baseVertices.length),
-  };
+  // Fallback for Oblique Prism (slanted > 24 deg) or Horizontal Prism (dx > dy)
+  if (candidatePillars.length < 2 && graphEdges.length >= 7) {
+    // Group edges into parallel directional bundles within 13 deg and +/- 32% length
+    let bestBundle: PillarPair[] = [];
+    for (let i = 0; i < graphEdges.length; i++) {
+      const e0 = graphEdges[i];
+      const v0x = clusters[e0.v].x - clusters[e0.u].x;
+      const v0y = clusters[e0.v].y - clusters[e0.u].y;
+      const l0 = Math.hypot(v0x, v0y);
+      if (l0 < 38) continue;
+
+      const ux0 = v0x / l0;
+      const uy0 = v0y / l0;
+      const dirSign = uy0 < -0.15 ? 1 : uy0 > 0.15 ? -1 : ux0 >= 0 ? 1 : -1;
+      const refX = ux0 * dirSign;
+      const refY = uy0 * dirSign;
+
+      const bundle: PillarPair[] = [];
+      const usedVerts = new Set<number>();
+
+      for (const e of graphEdges) {
+        const vx = clusters[e.v].x - clusters[e.u].x;
+        const vy = clusters[e.v].y - clusters[e.u].y;
+        const len = Math.hypot(vx, vy);
+        if (len < l0 * 0.65 || len > l0 * 1.4) continue;
+        const dot = (vx * refX + vy * refY) / len;
+        if (Math.abs(dot) < 0.965) continue; // within ~15 degrees
+
+        const forward = dot >= 0;
+        const topIdx = forward ? e.v : e.u;
+        const botIdx = forward ? e.u : e.v;
+        if (usedVerts.has(topIdx) || usedVerts.has(botIdx)) continue;
+        usedVerts.add(topIdx);
+        usedVerts.add(botIdx);
+
+        bundle.push({
+          topIdx,
+          botIdx,
+          dx: clusters[topIdx].x - clusters[botIdx].x,
+          dy: clusters[botIdx].y - clusters[topIdx].y,
+          len,
+        });
+      }
+
+      if (bundle.length >= 3 && bundle.length > bestBundle.length) {
+        // Verify disjoint top/bot sets each form edges internally (so we didn't just grab horizontal rectangle widths)
+        const topSet = new Set(bundle.map((b) => b.topIdx));
+        const botSet = new Set(bundle.map((b) => b.botIdx));
+        const topInternalEdges = graphEdges.filter((e) => topSet.has(e.u) && topSet.has(e.v)).length;
+        const botInternalEdges = graphEdges.filter((e) => botSet.has(e.u) && botSet.has(e.v)).length;
+        if (topInternalEdges >= 2 && botInternalEdges >= 2) {
+          bestBundle = bundle;
+        }
+      }
+    }
+
+    if (bestBundle.length >= 3) {
+      candidatePillars = bestBundle;
+    }
+  }
+
+  // Filter candidatePillars so lengths are consistent (drop tiny accidental vertical segments like a midpoint tick)
+  if (candidatePillars.length >= 2) {
+    const lens = candidatePillars.map((p) => p.len).sort((a, b) => a - b);
+    const maxLen = lens[lens.length - 1];
+    candidatePillars = candidatePillars.filter((p) => p.len >= maxLen * 0.45);
+  }
+
+  if (candidatePillars.length >= 2) {
+    const topSet = new Set(candidatePillars.map((p) => p.topIdx));
+    const botSet = new Set(candidatePillars.map((p) => p.botIdx));
+
+    // Ensure no vertex is shared as both top and bottom in pillar pairs
+    const overlap = [...topSet].some((id) => botSet.has(id));
+    if (!overlap) {
+      // Check how much top and bottom bases are separated horizontally/vertically
+      const topVertsRaw = [...topSet].map((idx) => rawVertices[idx]);
+      const botVertsRaw = [...botSet].map((idx) => rawVertices[idx]);
+
+      const avgTopX = topVertsRaw.reduce((s, v) => s + v.x, 0) / topVertsRaw.length;
+      const avgTopY = topVertsRaw.reduce((s, v) => s + v.y, 0) / topVertsRaw.length;
+      const avgBotX = botVertsRaw.reduce((s, v) => s + v.x, 0) / botVertsRaw.length;
+      const avgBotY = botVertsRaw.reduce((s, v) => s + v.y, 0) / botVertsRaw.length;
+
+      // Classify remaining vertices (not part of detected pillar endpoints)
+      const remainingIdxs = clusters
+        .map((_, idx) => idx)
+        .filter((idx) => !topSet.has(idx) && !botSet.has(idx));
+
+      // Check if remaining vertices lie on top tier or bottom tier perimeter vs interior auxiliary
+      const midBoundaryY = (avgTopY + avgBotY) / 2;
+      remainingIdxs.forEach((idx) => {
+        const neighbors = adj.get(idx) || [];
+        const topConn = neighbors.filter((n) => topSet.has(n)).length;
+        const botConn = neighbors.filter((n) => botSet.has(n)).length;
+        const p = clusters[idx];
+        // Attach corner if it closes top face or bottom face exclusively
+        if (topConn >= 2 && botConn === 0 && Math.abs(p.y - avgTopY) < Math.abs(p.y - avgBotY)) {
+          topSet.add(idx);
+        } else if (botConn >= 2 && topConn === 0 && p.y > midBoundaryY) {
+          // Verify it's not an interior center like O
+          const hullTest = convexHull2D([...botSet, idx].map((i) => rawVertices[i]));
+          if (hullTest.some((h) => h.id === rawVertices[idx].id)) {
+            botSet.add(idx);
+          }
+        }
+      });
+
+      const finalTopList = [...topSet].map((idx) => rawVertices[idx]);
+      const finalBotList = [...botSet].map((idx) => rawVertices[idx]);
+
+      // Must have at least 3 base corners (or 2+ if one pillar was occluded, in which case we keep both sides valid)
+      const topSpread = Math.hypot(
+        Math.max(...finalTopList.map((v) => v.x)) - Math.min(...finalTopList.map((v) => v.x)),
+        Math.max(...finalTopList.map((v) => v.y)) - Math.min(...finalTopList.map((v) => v.y))
+      );
+      const botSpread = Math.hypot(
+        Math.max(...finalBotList.map((v) => v.x)) - Math.min(...finalBotList.map((v) => v.x)),
+        Math.max(...finalBotList.map((v) => v.y)) - Math.min(...finalBotList.map((v) => v.y))
+      );
+
+      // Because both base polygons must have >= 3 corners, flat 2D shapes are never falsely split here
+      if (!isSingleFlatCycle && finalTopList.length >= 3 && finalBotList.length >= 3 && topSpread > 22 && botSpread > 22) {
+        const sortedBot = sortCCW(finalBotList);
+        const pairMap: Record<string, string> = {};
+
+        // Build direct 1-to-1 pairing from drawn pillar edges
+        candidatePillars.forEach((p) => {
+          pairMap[rawVertices[p.botIdx].id] = rawVertices[p.topIdx].id;
+        });
+
+        // Order topBaseVertices matching sortedBot strictly via pairMap
+        const orderedTop: SketchVertex2D[] = [];
+        const matchedTopIds = new Set<string>();
+        const meanDx = candidatePillars.reduce((s, p) => s + p.dx, 0) / candidatePillars.length;
+        const meanDy = candidatePillars.reduce((s, p) => s + (clusters[p.topIdx].y - clusters[p.botIdx].y), 0) / candidatePillars.length;
+
+        sortedBot.forEach((bv, i) => {
+          bv.label = getLabelForIdx(i);
+          const pairedId = pairMap[bv.id];
+          let tv = finalTopList.find((t) => t.id === pairedId);
+          if (!tv) {
+            // Find closest unmatched top vertex near predicted bv + (meanDx, meanDy)
+            const predX = bv.x + meanDx;
+            const predY = bv.y + meanDy;
+            let bestD = Infinity;
+            for (const cand of finalTopList) {
+              if (matchedTopIds.has(cand.id)) continue;
+              const d = Math.hypot(cand.x - predX, cand.y - predY);
+              if (d < bestD) {
+                bestD = d;
+                tv = cand;
+              }
+            }
+            if (!tv) {
+              tv = {
+                id: `v_synth_top_${i}`,
+                label: `${bv.label}'`,
+                x: predX,
+                y: predY,
+              };
+            }
+          }
+          tv.label = `${bv.label}'`;
+          pairMap[bv.id] = tv.id;
+          matchedTopIds.add(tv.id);
+          orderedTop.push(tv);
+        });
+
+        // Check if Truncated Pyramid (Frustum / Chóp cụt) vs Prism
+        const botSpanX = Math.max(...sortedBot.map((v) => v.x)) - Math.min(...sortedBot.map((v) => v.x), 1);
+        const topSpanX = Math.max(...orderedTop.map((v) => v.x)) - Math.min(...orderedTop.map((v) => v.x), 1);
+        const topToBotRatio = topSpread / Math.max(botSpread, 1);
+        const isFrustum = topToBotRatio < 0.78 || topToBotRatio > 1.28;
+
+        const baseMinSpan = Math.max(botSpanX, topSpanX, 80);
+        const avgPillarHeightPx = Math.abs(avgBotY - avgTopY);
+        const computedHeight = clamp((avgPillarHeightPx / baseMinSpan) * 5.0, 2.2, 6.4);
+        const slantX = ((avgTopX - avgBotX) / baseMinSpan) * 5.0;
+
+        const usedIds = new Set([...sortedBot.map((v) => v.id), ...orderedTop.map((v) => v.id)]);
+        const auxVerts = rawVertices.filter((v) => !usedIds.has(v.id));
+        auxVerts.forEach((v, i) => {
+          v.isAuxiliary = true;
+          v.label = i === 0 ? 'O' : i === 1 ? 'H' : `M${i}`;
+        });
+
+        const baseLbl = sortedBot.map((v) => v.label).join('');
+        const topLbl = orderedTop.map((v) => v.label).join('');
+
+        return {
+          vertices: [...orderedTop, ...sortedBot, ...auxVerts],
+          segments,
+          apexVertex: null,
+          baseVertices: sortedBot,
+          topBaseVertices: orderedTop,
+          auxiliaryVertices: auxVerts,
+          boundingBox,
+          isPlane: false,
+          isPrism: true,
+          isFrustum,
+          prismSlantX: slantX,
+          prismPairMap: pairMap,
+          computedHeight,
+          shapeName: isFrustum
+            ? `Hình Chóp Cụt ${baseLbl}.${topLbl}`
+            : Math.abs(slantX) > 0.35
+            ? `Lăng Trụ Xiên ${baseLbl}.${topLbl}`
+            : `Lăng Trụ ${baseLbl}.${topLbl}`,
+          faceCycles,
+        };
+      }
+    }
+  }
+
+  // =========================================================================
+  // CLASSIFICATION 3: PYRAMID (S.ABC, S.ABCD, CONE) vs 2D EXTRUDED PROFILE
+  // =========================================================================
+  // Single prominent apex at top (highest Y vertex significantly above base cluster)
+  const sortedByY = [...rawVertices].sort((a, b) => a.y - b.y);
+  const highest = sortedByY[0];
+  const secondHighest = sortedByY[1];
+
+  const hasClearSingleApex =
+    rawVertices.length >= 4 &&
+    highest.y < boundingBox.minY + boundingBox.height * 0.25 &&
+    secondHighest.y - highest.y > Math.max(30, boundingBox.height * 0.22);
+
+  if (hasClearSingleApex) {
+    highest.isApex = true;
+    highest.label = 'S';
+    const others = rawVertices.filter((v) => v.id !== highest.id);
+
+    // Separate convex outer perimeter vertices from interior auxiliary vertices (O, H, M)
+    const hull = convexHull2D(others);
+    const hullIds = new Set(hull.map((h) => h.id));
+    // Also keep any vertex connected directly to Apex S that isn't interior centroid O
+    const apexIdx = rawVertices.findIndex((v) => v.id === highest.id);
+    const apexNeighborIds = new Set((adj.get(apexIdx) || []).map((i) => rawVertices[i].id));
+
+    const baseCandidates = others.filter((v) => {
+      if (hullIds.has(v.id)) return true;
+      // Only include non-hull corner if not degree>=4 interior center and not marked auxiliary
+      if (!v.isAuxiliary && apexNeighborIds.has(v.id) && others.length <= 5) return true;
+      return false;
+    });
+
+    const sortedBase = sortCCW(baseCandidates.length >= 3 ? baseCandidates : others);
+    const baseIds = new Set(sortedBase.map((v) => v.id));
+    const auxVerts = others.filter((v) => !baseIds.has(v.id));
+
+    sortedBase.forEach((v, i) => {
+      v.label = getLabelForIdx(i);
+    });
+    auxVerts.forEach((v, i) => {
+      v.isAuxiliary = true;
+      v.label = i === 0 ? 'O' : i === 1 ? 'H' : `M${i}`;
+    });
+
+    const baseCenterY = sortedBase.reduce((s, v) => s + v.y, 0) / sortedBase.length;
+    const baseSpanX = Math.max(...sortedBase.map((v) => v.x)) - Math.min(...sortedBase.map((v) => v.x), 1);
+    const computedHeight = clamp(((baseCenterY - highest.y) / Math.max(baseSpanX, 80)) * 5.0, 2.5, 6.8);
+
+    return {
+      vertices: [highest, ...sortedBase, ...auxVerts],
+      segments,
+      apexVertex: highest,
+      baseVertices: sortedBase,
+      auxiliaryVertices: auxVerts,
+      boundingBox,
+      isPlane: false,
+      isPrism: false,
+      computedHeight,
+      shapeName: `Hình Chóp S.${sortedBase.map((v) => v.label).join('')}`,
+      faceCycles,
+    };
+  }
+
+  // =========================================================================
+  // CLASSIFICATION 4: SINGLE CLOSED 2D PROFILE OR CUSTOM MULTI-FACE WIREFRAME
+  // =========================================================================
+  // Check if graph is simply a single closed polygon / circle drawn flat in 2D
+  const isSingleClosedLoop =
+    faceCycles.length === 1 &&
+    faceCycles[0].length === rawVertices.length &&
+    rawVertices.length >= 3;
+
+  if (isSingleClosedLoop) {
+    // Preserve exact polygon vertex winding from the cycle!
+    const cycleVerts = faceCycles[0].map((id) => rawVertices.find((v) => v.id === id)!);
+    cycleVerts.forEach((v, i) => {
+      v.label = getLabelForIdx(i);
+    });
+
+    return {
+      vertices: cycleVerts,
+      segments,
+      apexVertex: null,
+      baseVertices: cycleVerts,
+      auxiliaryVertices: [],
+      boundingBox,
+      isPlane: false,
+      isPrism: true,
+      isSingleProfile: true,
+      computedHeight: 3.6,
+      shapeName:
+        cycleVerts.length >= 10
+          ? 'Hình Trụ Tròn'
+          : `Khối ${cycleVerts.length === 3 ? 'Lăng Trụ Tam Giác' : cycleVerts.length === 4 ? 'Hộp Chữ Nhật' : `Lăng Trụ ${cycleVerts.length} Cạnh`} ${cycleVerts.map((v) => v.label).join('')}`,
+      faceCycles,
+    };
+  }
+
+  // General Custom 3D Wireframe / Composite Multi-Cycle Drawing
+  const sortedVerts = sortCCW(rawVertices);
+  sortedVerts.forEach((v, i) => {
+    v.label = getLabelForIdx(i);
+  });
 
   return {
-    vertices: extractedVerts,
-    segments: extractedSegments,
-    shapeName,
-    detectedType,
-    isPrism: detectedType === 'prism' || detectedType === 'cuboid',
-    isPlane: detectedType === 'plane',
-    isPyramid: detectedType === 'pyramid',
-    isCircle: isCircleShape,
-    slantOffset,
-    topBaseVertices,
-    bottomBaseVertices: baseVertices,
-    apexVertex,
-    baseVertices,
+    vertices: sortedVerts,
+    segments,
+    apexVertex: null,
+    baseVertices: sortedVerts,
     auxiliaryVertices: [],
-    isClosedPolygon: true,
-    centroid: overallCentroid,
-    rawExtraSegments: filteredLines,
-    allNodes2D: extractedVerts,
-    allEdges2D: extractedSegments,
+    boundingBox,
+    isPlane: false,
+    isPrism: false,
+    shapeName: `Khối Đa Diện (${sortedVerts.length} đỉnh, ${segments.length} cạnh)`,
+    faceCycles,
   };
 }
 
 /**
- * Reconstructs the 3D Polyhedron directly from the user's extracted sketch geometry.
- * Automatically picks the exact topology without requiring user template choice.
+ * Safe face adder verifying >= 3 unique non-collinear vertices so Polyhedron.addFace never throws.
+ */
+function safeAddFace(
+  solid: Polyhedron,
+  id: string,
+  label: string,
+  vertexIds: string[],
+  color: string
+) {
+  const uniqueIds: string[] = [];
+  for (const vid of vertexIds) {
+    if (uniqueIds[uniqueIds.length - 1] !== vid && !uniqueIds.includes(vid)) {
+      uniqueIds.push(vid);
+    }
+  }
+  if (uniqueIds.length < 3) return;
+
+  const pts = uniqueIds
+    .map((vid) => solid.vertices.get(vid)?.point)
+    .filter((pt): pt is NonNullable<typeof pt> => Boolean(pt))
+    .map((pt) => new Vector3(pt.x, pt.y, pt.z));
+  if (pts.length < 3) return;
+
+  const e1 = pts[1].subtract(pts[0]);
+  const e2 = pts[2].subtract(pts[0]);
+  if (e1.cross(e2).magnitude() < 1e-4) return;
+
+  try {
+    solid.addFace(id, label, uniqueIds, color);
+  } catch {
+    // Ignore degenerate faces safely
+  }
+}
+
+/**
+ * Reconstruct the true 3D Polyhedron matching the exact geometry drawn by the user.
  */
 export function buildCustomSolidFromVertices(
   geom: ExtractedSketchGeometry,
   solidType?: 'pyramid' | 'prism' | 'plane' | 'custom_wireframe',
-  height = 4.5
+  heightOverride?: number
 ): Polyhedron {
-  const effectiveType =
+  const effectiveType: 'pyramid' | 'prism' | 'plane' | 'custom_wireframe' =
     solidType ||
-    (geom.detectedType === 'cuboid'
+    (geom.isPlane
+      ? 'plane'
+      : geom.isPrism
       ? 'prism'
-      : geom.detectedType === 'truncated_pyramid'
-      ? 'prism'
-      : geom.detectedType);
+      : geom.apexVertex
+      ? 'pyramid'
+      : 'custom_wireframe');
 
-  const { segments, baseVertices, centroid, slantOffset, isCircle } = geom;
+  const height =
+    heightOverride && Math.abs(heightOverride - 4.5) > 0.05
+      ? heightOverride
+      : geom.computedHeight || heightOverride || 4.5;
 
-  let maxDist = 0;
-  baseVertices.forEach((v) => {
-    const d = Math.hypot(v.x - centroid.x, v.y - centroid.y);
-    if (d > maxDist) maxDist = d;
-  });
-  const scale = 3.5 / Math.max(maxDist, 40);
+  const { boundingBox, baseVertices, topBaseVertices, apexVertex, auxiliaryVertices, segments } = geom;
 
-  const polyId = `solid_${Date.now()}`;
-  const baseLabels = baseVertices.map((v) => v.label).join('');
-  const poly = new Polyhedron(polyId, geom.shapeName);
+  const TARGET_SPAN = 5.0;
+  const maxSpan = Math.max(boundingBox.width, boundingBox.height, 80);
+
+  // Perspective foreshortening compensation for flat/oblique 2D bases
+  let depthBoost = 1.0;
+  if (baseVertices.length >= 3) {
+    const bXs = baseVertices.map((v) => v.x);
+    const bYs = baseVertices.map((v) => v.y);
+    const bSpanX = Math.max(...bXs) - Math.min(...bXs);
+    const bSpanY = Math.max(...bYs) - Math.min(...bYs);
+    if (bSpanY > 12 && bSpanX > 40 && bSpanY < bSpanX * 0.65) {
+      depthBoost = clamp((bSpanX * 0.65) / bSpanY, 1.0, 2.2);
+    }
+  }
+
+  const baseCenterX =
+    baseVertices.length > 0
+      ? baseVertices.reduce((s, v) => s + v.x, 0) / baseVertices.length
+      : boundingBox.centerX;
+  const baseCenterY =
+    baseVertices.length > 0
+      ? baseVertices.reduce((s, v) => s + v.y, 0) / baseVertices.length
+      : boundingBox.centerY;
+
+  const toBase3DX = (x2d: number) => ((x2d - baseCenterX) / maxSpan) * TARGET_SPAN;
+  const toBase3DZ = (y2d: number) => ((y2d - baseCenterY) / maxSpan) * TARGET_SPAN * depthBoost;
+
+  const posMap3D = new Map<string, Vector3>();
+
+  // Helper to resolve auxiliary vertices cleanly onto their anchored segment or scaled base plane
+  const resolveAuxiliaryPos = (aux: SketchVertex2D, yPos: number): Vector3 => {
+    if (aux.anchorEdge) {
+      const p1 = posMap3D.get(aux.anchorEdge.p1Id);
+      const p2 = posMap3D.get(aux.anchorEdge.p2Id);
+      if (p1 && p2) {
+        return new Vector3(
+          p1.x + aux.anchorEdge.t * (p2.x - p1.x),
+          p1.y + aux.anchorEdge.t * (p2.y - p1.y),
+          p1.z + aux.anchorEdge.t * (p2.z - p1.z)
+        );
+      }
+    }
+    return new Vector3(toBase3DX(aux.x), yPos, toBase3DZ(aux.y));
+  };
 
   // =========================================================================
-  // CASE 1: PRISM / CUBOID / CYLINDER
+  // CASE 1: PRISM / CUBOID / CYLINDER / TRUNCATED PYRAMID (FRUSTUM)
   // =========================================================================
-  if (effectiveType === 'prism') {
-    const n = Math.max(3, baseVertices.length);
-    const slantX = slantOffset && Math.abs(slantOffset.dx) > 40 ? Math.round(slantOffset.dx * scale * 100) / 100 : 0;
+  if (effectiveType === 'prism' && baseVertices.length >= 3) {
+    const baseLabels = baseVertices.map((v) => v.label).join('');
+    const solidTitle = geom.isFrustum
+      ? `Chóp cụt ${baseLabels}`
+      : geom.isSingleProfile && baseVertices.length >= 10
+      ? 'Hình trụ tròn 3D'
+      : `Lăng trụ ${baseLabels}.${baseVertices.map((v) => v.label + "'").join('')}`;
+
+    const solid = new Polyhedron(`custom_prism_${Date.now()}`, solidTitle);
+
+    const hasExplicitTop = Boolean(topBaseVertices && topBaseVertices.length === baseVertices.length && !geom.isSingleProfile);
+    const slantX = geom.prismSlantX || 0;
+
+    // For frustums, compute each top vertex offset accurately relative to top centroid
+    const topCenterX = hasExplicitTop
+      ? topBaseVertices!.reduce((s, v) => s + v.x, 0) / topBaseVertices!.length
+      : baseCenterX;
+    const topCenterY = hasExplicitTop
+      ? topBaseVertices!.reduce((s, v) => s + v.y, 0) / topBaseVertices!.length
+      : baseCenterY;
+
+    // 1. Add Bottom Base Vertices at y = 0
+    baseVertices.forEach((v) => {
+      const p = new Vector3(toBase3DX(v.x), 0, toBase3DZ(v.y));
+      posMap3D.set(v.id, p);
+      solid.addVertex(v.id, v.label, p.x, p.y, p.z);
+    });
+
+    // 2. Add Top Base Vertices at y = height (preserving exact top taper for Truncated Pyramids!)
+    const topIds: string[] = [];
+    baseVertices.forEach((bv, idx) => {
+      const tv = hasExplicitTop ? topBaseVertices![idx] : null;
+      const tId = tv ? tv.id : `${bv.id}_top`;
+      const tLabel = tv ? tv.label : `${bv.label}'`;
+
+      let tx: number;
+      let tz: number;
+      if (hasExplicitTop && geom.isFrustum && tv) {
+        // Exact frustum top vertices scaled relative to top centroid + slantX
+        tx = ((tv.x - topCenterX) / maxSpan) * TARGET_SPAN + slantX;
+        tz = ((tv.y - topCenterY) / maxSpan) * TARGET_SPAN * depthBoost;
+      } else {
+        // Congruent top base shifted by drawn slantX
+        tx = toBase3DX(bv.x) + slantX;
+        tz = toBase3DZ(bv.y);
+      }
+
+      const tp = new Vector3(tx, height, tz);
+      posMap3D.set(tId, tp);
+      solid.addVertex(tId, tLabel, tp.x, tp.y, tp.z);
+      topIds.push(tId);
+    });
+
+    // 3. Add Bottom & Top Faces (reversed bottom winding)
+    const botIds = baseVertices.map((v) => v.id);
+    safeAddFace(solid, 'f_bot', `Đáy ${baseLabels}`, [...botIds].reverse(), '#38bdf8');
+    safeAddFace(solid, 'f_top', 'Đáy trên', topIds, '#a78bfa');
+
+    // 4. Add Lateral Quads connecting corresponding base[i] -> top[i]
+    const n = baseVertices.length;
+    const sideColors = ['#818cf8', '#6366f1', '#4f46e5', '#a855f7', '#0ea5e9', '#14b8a6'];
+    for (let i = 0; i < n; i++) {
+      const next = (i + 1) % n;
+      safeAddFace(
+        solid,
+        `f_side_${i}`,
+        `Mặt bên ${i + 1}`,
+        [botIds[i], botIds[next], topIds[next], topIds[i]],
+        sideColors[i % sideColors.length]
+      );
+    }
+
+    // 5. Preserve Auxiliary vertices & user-drawn inner segments (e.g. diagonals, midpoints)
+    auxiliaryVertices.forEach((aux) => {
+      const auxY = aux.y < (boundingBox.minY + boundingBox.height * 0.45) ? height : 0;
+      const p = resolveAuxiliaryPos(aux, auxY);
+      posMap3D.set(aux.id, p);
+      solid.addVertex(aux.id, aux.label, p.x, p.y, p.z);
+    });
+
+    const userExtraLines = segments
+      .filter((s) => solid.vertices.has(s.p1Id) && solid.vertices.has(s.p2Id))
+      .filter((s) => !s.dashed || auxiliaryVertices.some((a) => a.id === s.p1Id || a.id === s.p2Id))
+      .map((s) => ({ u: s.p1Id, v: s.p2Id, dashed: s.dashed, color: s.strokeColor }));
+    if (userExtraLines.length > 0) {
+      (solid as any).customLines = userExtraLines;
+    }
+
+    return solid;
+  }
+
+  // =========================================================================
+  // CASE 2: PLANE (P) + SPATIAL / PERPENDICULAR / PIERCING LINES
+  // =========================================================================
+  if (effectiveType === 'plane' && baseVertices.length >= 3) {
+    const baseLabels = baseVertices.map((v) => v.label).join('');
+    const solid = new Polyhedron(`custom_plane_${Date.now()}`, `Mặt phẳng (${baseLabels})`);
 
     baseVertices.forEach((v) => {
-      const x3d = Math.round((v.x - centroid.x) * scale * 100) / 100;
-      const z3d = Math.round((v.y - centroid.y) * scale * 100) / 100;
-      poly.addVertex(v.label, v.label, x3d, 0, z3d);
+      const p = new Vector3(toBase3DX(v.x), 0, toBase3DZ(v.y));
+      posMap3D.set(v.id, p);
+      solid.addVertex(v.id, v.label, p.x, p.y, p.z);
     });
 
-    baseVertices.forEach((bv) => {
-      const topLabel = `${bv.label}'`;
-      const x3d = Math.round(((bv.x - centroid.x) * scale + slantX) * 100) / 100;
-      const z3d = Math.round((bv.y - centroid.y) * scale * 100) / 100;
-      poly.addVertex(topLabel, topLabel, x3d, height, z3d);
+    const minPlaneY = Math.min(...baseVertices.map((v) => v.y));
+    const maxPlaneY = Math.max(...baseVertices.map((v) => v.y));
+
+    // Lift spatial lines / piercing tips above/below (P) while keeping foot points anchored on y = 0
+    auxiliaryVertices.forEach((aux, idx) => {
+      let auxY = 0;
+      if (!aux.anchorEdge) {
+        if (aux.y < minPlaneY - 8) {
+          auxY = clamp(((minPlaneY - aux.y) / maxSpan) * TARGET_SPAN * 1.35 + 1.2, 2.0, 5.5);
+        } else if (aux.y > maxPlaneY + 8) {
+          auxY = -clamp(((aux.y - maxPlaneY) / maxSpan) * TARGET_SPAN * 1.35 + 0.8, 1.5, 4.0);
+        }
+      }
+      const p = resolveAuxiliaryPos(aux, auxY);
+      posMap3D.set(aux.id, p);
+      solid.addVertex(aux.id, aux.label || (idx === 0 ? 'M' : `N${idx}`), p.x, p.y, p.z);
     });
 
-    const bottomIds = [...baseVertices.map((v) => v.label)].reverse();
-    try {
-      poly.addFace('face_bottom', isCircle ? 'Đáy dưới hình tròn' : `Đáy dưới (${baseLabels})`, bottomIds, '#3b82f6');
-    } catch {}
+    const auxIdSet = new Set(auxiliaryVertices.map((a) => a.id));
 
-    const topIds = baseVertices.map((v) => `${v.label}'`);
-    try {
-      poly.addFace('face_top', isCircle ? 'Đáy trên hình tròn' : `Đáy trên (${baseLabels.split('').map((l) => l + "'").join('')})`, topIds, '#06b6d4');
-    } catch {}
-
-    const faceColors = ['#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#38bdf8'];
-    for (let i = 0; i < n; i++) {
-      const b1 = baseVertices[i].label;
-      const b2 = baseVertices[(i + 1) % n].label;
-      const t1 = `${b1}'`;
-      const t2 = `${b2}'`;
-      try {
-        poly.addFace(`face_side_${i}`, `Mặt bên (${b1}${b2}${b2}'${b1}')`, [b1, b2, t2, t1], faceColors[i % faceColors.length]);
-      } catch {}
+    // Ensure at least a normal vector M-H appears if user drew plane alone
+    if (auxiliaryVertices.length === 0) {
+      solid.addVertex('pt_h', 'H', 0, 0, 0);
+      solid.addVertex('pt_m', 'M', 0, 3.6, 0);
+      (solid as any).customLines = [{ u: 'pt_h', v: 'pt_m', dashed: false, color: '#f59e0b' }];
+    } else {
+      (solid as any).customLines = segments
+        .filter((s) => solid.vertices.has(s.p1Id) && solid.vertices.has(s.p2Id))
+        .filter((s) => auxIdSet.has(s.p1Id) || auxIdSet.has(s.p2Id))
+        .map((s) => ({ u: s.p1Id, v: s.p2Id, dashed: s.dashed, color: s.strokeColor || '#f59e0b' }));
     }
 
-    segments.forEach((seg) => {
-      const edgeKey = seg.v1Id < seg.v2Id ? `${seg.v1Id}_${seg.v2Id}` : `${seg.v2Id}_${seg.v1Id}`;
-      const existing = poly.edges.get(edgeKey);
-      if (existing) {
-        (existing as any).dashed = seg.dashed;
-        if (seg.color) (existing as any).color = seg.color;
-      }
-    });
-
-    return poly;
+    safeAddFace(solid, 'f_plane', `Mặt phẳng (${baseLabels})`, baseVertices.map((v) => v.id), '#38bdf8');
+    return solid;
   }
 
   // =========================================================================
-  // CASE 2: SPATIAL PLANE (P) + USER-DRAWN LINES
+  // CASE 3: PYRAMID (S.ABC, S.ABCD, CONE) WITH TRUE APEX ALIGNMENT
   // =========================================================================
-  if (effectiveType === 'plane') {
-    const planePts =
-      baseVertices.length >= 4
-        ? baseVertices.slice(0, 4)
-        : [
-            { label: 'P1', x: centroid.x - 180, y: centroid.y - 70 },
-            { label: 'P2', x: centroid.x + 200, y: centroid.y - 70 },
-            { label: 'P3', x: centroid.x + 140, y: centroid.y + 85 },
-            { label: 'P4', x: centroid.x - 240, y: centroid.y + 85 },
-          ];
+  if (effectiveType === 'pyramid' && baseVertices.length >= 3) {
+    const baseLabels = baseVertices.map((v) => v.label).join('');
+    const apexLabel = apexVertex?.label || 'S';
+    const solid = new Polyhedron(`custom_pyr_${Date.now()}`, `Hình chóp ${apexLabel}.${baseLabels}`);
 
-    const sortedPlane = [...planePts].sort(
-      (a, b) => Math.atan2(a.y - centroid.y, a.x - centroid.x) - Math.atan2(b.y - centroid.y, b.x - centroid.x)
-    );
-
-    sortedPlane.forEach((p, idx) => {
-      const x3d = Math.round((p.x - centroid.x) * scale * 100) / 100;
-      const z3d = Math.round((p.y - centroid.y) * scale * 100) / 100;
-      poly.addVertex(`P${idx + 1}`, `P${idx + 1}`, x3d, 0, z3d);
+    // 1. Add Base Vertices at y = 0
+    baseVertices.forEach((v) => {
+      const p = new Vector3(toBase3DX(v.x), 0, toBase3DZ(v.y));
+      posMap3D.set(v.id, p);
+      solid.addVertex(v.id, v.label, p.x, p.y, p.z);
     });
 
-    try {
-      poly.addFace('face_plane_P', 'Mặt phẳng (P)', ['P1', 'P4', 'P3', 'P2'], '#38bdf8');
-    } catch {}
-
-    const minPlaneY = Math.min(...sortedPlane.map((p) => p.y));
-    const maxPlaneY = Math.max(...sortedPlane.map((p) => p.y));
-    const planeSpanY = Math.max(30, maxPlaneY - minPlaneY);
-
-    const extra = geom.rawExtraSegments || [];
-    const ptLabels = ['M', 'N', 'A', 'B', 'H', 'I', 'K', 'Q'];
-    let ptIdx = 0;
-
-    const map2DToPlane3D = (pt: Vector2D): [number, number, number] => {
-      const x3d = Math.round((pt.x - centroid.x) * scale * 100) / 100;
-      let y3d = 0;
-      if (pt.y < minPlaneY + 5) {
-        y3d = Math.round(((minPlaneY + 5 - pt.y) / planeSpanY) * 3.5 * 100) / 100;
-      } else if (pt.y > maxPlaneY + 5) {
-        y3d = -Math.round(((pt.y - maxPlaneY - 5) / planeSpanY) * 2.5 * 100) / 100;
-      }
-      const clampedY = Math.max(minPlaneY, Math.min(maxPlaneY, pt.y));
-      const z3d = Math.round((clampedY - centroid.y) * scale * 100) / 100;
-      return [x3d, y3d, z3d];
-    };
-
-    extra.forEach((seg, idx) => {
-      const l1 = ptLabels[ptIdx % ptLabels.length] + (ptIdx >= ptLabels.length ? Math.floor(ptIdx / ptLabels.length) : '');
-      ptIdx++;
-      const l2 = ptLabels[ptIdx % ptLabels.length] + (ptIdx >= ptLabels.length ? Math.floor(ptIdx / ptLabels.length) : '');
-      ptIdx++;
-      const c1 = map2DToPlane3D(seg.p1);
-      const c2 = map2DToPlane3D(seg.p2);
-      poly.addVertex(l1, l1, c1[0], c1[1], c1[2]);
-      poly.addVertex(l2, l2, c2[0], c2[1], c2[2]);
-      const key = `${l1}_${l2}_${idx}`;
-      poly.edges.set(key, {
-        id: key,
-        v1Id: l1,
-        v2Id: l2,
-        faceIds: [],
-        dashed: seg.dashed,
-        color: seg.color || '#f59e0b',
-      } as any);
+    // 2. Add Auxiliary Base Points (centroid O, foot H, midpoints M)
+    auxiliaryVertices.forEach((aux) => {
+      const isUpperPoint = apexVertex && aux.y < (apexVertex.y + baseCenterY) * 0.55;
+      const p = resolveAuxiliaryPos(aux, isUpperPoint ? height * 0.5 : 0);
+      posMap3D.set(aux.id, p);
+      solid.addVertex(aux.id, aux.label, p.x, p.y, p.z);
     });
 
-    return poly;
-  }
+    // 3. Determine Exact Apex (S) 3D Position from Drawn Altitude / Edge Geometry
+    let apex3DX = apexVertex ? toBase3DX(apexVertex.x) : 0;
+    let apex3DZ = 0;
 
-  // =========================================================================
-  // CASE 3: CUSTOM WIREFRAME 3D LIFT (Any arbitrary drawn graph!)
-  // Uses dashed edges as occluded depth cues (z < 0) and vertical elevation for Y
-  // =========================================================================
-  if (effectiveType === 'custom_wireframe') {
-    const nodes = geom.vertices;
-    const minY2 = Math.min(...nodes.map((n) => n.y));
-    const maxY2 = Math.max(...nodes.map((n) => n.y));
-    const spanY2 = Math.max(40, maxY2 - minY2);
-    const centerX = nodes.reduce((s, n) => s + n.x, 0) / Math.max(1, nodes.length);
-    const wireframeScale = 5.0 / spanY2;
+    if (apexVertex) {
+      // Check if S is directly connected vertically (|dx| small or dashed segment) to a base/auxiliary foot
+      const apexSegs = segments.filter((s) => s.p1Id === apexVertex.id || s.p2Id === apexVertex.id);
+      let footMatch: { pos: Vector3; score: number } | null = null;
 
-    nodes.forEach((v) => {
-      const x3d = Math.round((v.x - centerX) * wireframeScale * 100) / 100;
-      const y3d = Math.round((maxY2 - v.y) * wireframeScale * 100) / 100;
-      // Infer Z depth: vertices connected to dashed lines sit behind (z < 0), others forward
-      const touchesDashed = segments.some((s) => s.dashed && (s.v1Id === v.label || s.v2Id === v.label));
-      const z3d = touchesDashed ? -1.4 : 1.0;
-      poly.addVertex(v.label, v.label, x3d, y3d, z3d);
-    });
+      apexSegs.forEach((s) => {
+        const otherId = s.p1Id === apexVertex.id ? s.p2Id : s.p1Id;
+        const other2D = [...baseVertices, ...auxiliaryVertices].find((v) => v.id === otherId);
+        const other3D = posMap3D.get(otherId);
+        if (!other2D || !other3D) return;
 
-    segments.forEach((seg) => {
-      if (poly.vertices.has(seg.v1Id) && poly.vertices.has(seg.v2Id)) {
-        const key = seg.v1Id < seg.v2Id ? `${seg.v1Id}_${seg.v2Id}` : `${seg.v2Id}_${seg.v1Id}`;
-        poly.edges.set(key, {
-          id: key,
-          v1Id: seg.v1Id < seg.v2Id ? seg.v1Id : seg.v2Id,
-          v2Id: seg.v1Id < seg.v2Id ? seg.v2Id : seg.v1Id,
-          faceIds: [],
-          dashed: seg.dashed,
-          color: seg.color || (seg.dashed ? '#94a3b8' : '#38bdf8'),
-        } as any);
-      }
-    });
+        const dxAbs = Math.abs(apexVertex.x - other2D.x);
+        const dyAbs = Math.abs(other2D.y - apexVertex.y);
+        const isNearlyVertical = dyAbs > 40 && dxAbs <= Math.max(24, dyAbs * 0.14);
 
-    return poly;
-  }
+        if (isNearlyVertical || other2D.isAuxiliary || s.dashed) {
+          const score = (s.dashed ? 10 : 0) + (isNearlyVertical ? 20 : 0) + (other2D.isAuxiliary ? 15 : 0) - dxAbs * 0.1;
+          if (!footMatch || score > footMatch.score) {
+            footMatch = { pos: other3D, score };
+          }
+        }
+      });
 
-  // =========================================================================
-  // CASE 4: PYRAMID
-  // =========================================================================
-  const apex = geom.apexVertex || { x: centroid.x, y: centroid.y - 180, label: 'S' };
-  const apexId = apex.label || 'S';
-
-  const perpBasePt = baseVertices.find((bv) => Math.abs(bv.x - apex.x) < 25);
-  let apexX = Math.round((apex.x - centroid.x) * scale * 100) / 100;
-  let apexZ = 0;
-  if (perpBasePt) {
-    apexX = Math.round((perpBasePt.x - centroid.x) * scale * 100) / 100;
-    apexZ = Math.round((perpBasePt.y - centroid.y) * scale * 100) / 100;
-  }
-
-  poly.addVertex(apexId, apexId, apexX, height, apexZ);
-
-  baseVertices.forEach((v) => {
-    const x3d = Math.round((v.x - centroid.x) * scale * 100) / 100;
-    const z3d = Math.round((v.y - centroid.y) * scale * 100) / 100;
-    poly.addVertex(v.label, v.label, x3d, 0, z3d);
-  });
-
-  const baseVertexIds = [...baseVertices.map((v) => v.label)].reverse();
-  try {
-    poly.addFace('face_base', isCircle ? 'Đáy hình tròn' : `Mặt đáy (${baseLabels})`, baseVertexIds, '#0284c7');
-  } catch {}
-
-  const faceColors = ['#f59e0b', '#3b82f6', '#10b981', '#8b5cf6', '#ec4899', '#06b6d4'];
-  const n = baseVertices.length;
-  for (let i = 0; i < n; i++) {
-    const vCurr = baseVertices[i].label;
-    const vNext = baseVertices[(i + 1) % n].label;
-    try {
-      poly.addFace(`face_side_${i}`, `Mặt bên (S${vCurr}${vNext})`, [apexId, vCurr, vNext], faceColors[i % faceColors.length]);
-    } catch {}
-  }
-
-  segments.forEach((seg) => {
-    const v1Exists = poly.vertices.has(seg.v1Id);
-    const v2Exists = poly.vertices.has(seg.v2Id);
-    if (v1Exists && v2Exists) {
-      const edgeKey = seg.v1Id < seg.v2Id ? `${seg.v1Id}_${seg.v2Id}` : `${seg.v2Id}_${seg.v1Id}`;
-      const existing = poly.edges.get(edgeKey);
-      if (existing) {
-        (existing as any).dashed = seg.dashed;
-        if (seg.color) (existing as any).color = seg.color;
-      } else {
-        poly.edges.set(edgeKey, {
-          id: edgeKey,
-          v1Id: seg.v1Id < seg.v2Id ? seg.v1Id : seg.v2Id,
-          v2Id: seg.v1Id < seg.v2Id ? seg.v2Id : seg.v1Id,
-          faceIds: [],
-          dashed: seg.dashed,
-          color: seg.color || (seg.dashed ? '#94a3b8' : '#0284c7'),
-        } as any);
+      if (footMatch !== null) {
+        const matchedPos: Vector3 = (footMatch as { pos: Vector3 }).pos;
+        apex3DX = matchedPos.x;
+        apex3DZ = matchedPos.z;
       }
     }
+
+    const apexId = apexVertex?.id || 'S_apex';
+    solid.addVertex(apexId, apexLabel, apex3DX, height, apex3DZ);
+
+    // 4. Add Base & Lateral Faces
+    const botIds = baseVertices.map((v) => v.id);
+    safeAddFace(solid, 'f_base', `Đáy ${baseLabels}`, [...botIds].reverse(), '#38bdf8');
+
+    const pyrColors = ['#f59e0b', '#fbbf24', '#d97706', '#ea580c', '#f97316', '#eab308'];
+    for (let i = 0; i < botIds.length; i++) {
+      const next = (i + 1) % botIds.length;
+      safeAddFace(
+        solid,
+        `f_pyr_${i}`,
+        `Mặt bên ${apexLabel}${baseVertices[i].label}${baseVertices[next].label}`,
+        [botIds[i], botIds[next], apexId],
+        pyrColors[i % pyrColors.length]
+      );
+    }
+
+    // 5. Preserve drawn dashed/auxiliary segments inside the pyramid (e.g. SA, SO, AC, BD, AM)
+    const extraSegments = segments
+      .filter((s) => solid.vertices.has(s.p1Id) && solid.vertices.has(s.p2Id))
+      .filter(
+        (s) =>
+          s.dashed ||
+          auxiliaryVertices.some((a) => a.id === s.p1Id || a.id === s.p2Id)
+      )
+      .map((s) => ({ u: s.p1Id, v: s.p2Id, dashed: s.dashed, color: s.strokeColor }));
+
+    if (extraSegments.length > 0) {
+      (solid as any).customLines = extraSegments;
+    }
+
+    return solid;
+  }
+
+  // =========================================================================
+  // CASE 4: CUSTOM 3D WIREFRAME / ARBITRARY MULTI-FACE GRAPH WITH CYCLIC FACES
+  // =========================================================================
+  const solid = new Polyhedron(`custom_wire_${Date.now()}`, geom.shapeName);
+  const { vertices, faceCycles } = geom;
+
+  let zSpread = 0;
+  const computedPositions = new Map<string, Vector3>();
+
+  vertices.forEach((v) => {
+    const x3d = ((v.x - boundingBox.centerX) / maxSpan) * TARGET_SPAN;
+    const y3d = ((boundingBox.maxY - v.y) / maxSpan) * TARGET_SPAN;
+    const touchesDashed = segments.some((s) => s.dashed && (s.p1Id === v.id || s.p2Id === v.id));
+    const normX = Math.abs(v.x - boundingBox.centerX) / (boundingBox.width / 2 || 1);
+    const normY = (v.y - boundingBox.centerY) / (boundingBox.height / 2 || 1);
+    const z3d = touchesDashed ? -1.4 : clamp(normY * 1.1 + (1 - normX) * 0.45, -1.2, 1.4);
+    zSpread += Math.abs(z3d);
+    const p = new Vector3(x3d, y3d, z3d);
+    computedPositions.set(v.id, p);
+    solid.addVertex(v.id, v.label, p.x, p.y, p.z);
   });
 
-  return poly;
+  // Automatically construct shaded faces from minimal graph cycles
+  if (faceCycles && faceCycles.length > 0) {
+    const cycleColors = ['#38bdf8', '#818cf8', '#f59e0b', '#10b981', '#a855f7', '#ec4899'];
+    faceCycles.forEach((cycle, idx) => {
+      safeAddFace(solid, `f_cycle_${idx}`, `Mặt ${idx + 1}`, cycle, cycleColors[idx % cycleColors.length]);
+    });
+  }
+
+  // Always preserve every user-drawn solid and dashed edge
+  (solid as any).customLines = segments.map((s) => ({
+    u: s.p1Id,
+    v: s.p2Id,
+    dashed: s.dashed,
+    color: s.strokeColor || '#38bdf8',
+  }));
+
+  // If no faces could be extracted and shape was flat, extrude minimal thickness so it remains a tangible 3D object
+  if (solid.faces.size === 0 && vertices.length >= 3 && zSpread < 0.2) {
+    safeAddFace(solid, 'f_poly', geom.shapeName, vertices.map((v) => v.id), '#38bdf8');
+  }
+
+  return solid;
 }
+
+/**
+ * Reconstruct a 3D Polyhedron directly from `Hình 2D` Euclidean construction entities
+ * (points, segments, circles) when transitioning from Hình 2D -> Không Gian 3D.
+ */
+export function buildSolidFrom2DEntities(entities: {
+  points: { id: string; label?: string; x: number; y: number }[];
+  segments: { id: string; p1Id: string; p2Id: string; color?: string; dashed?: boolean }[];
+  circles: { id: string; centerId: string; radius: number; color?: string }[];
+}): Polyhedron | null {
+  const ptMap = new Map(entities.points.map((p) => [p.id, p]));
+  const mappedObjects: AnyDrawingObject[] = [];
+
+  entities.segments.forEach((seg, idx) => {
+    const p1 = ptMap.get(seg.p1Id);
+    const p2 = ptMap.get(seg.p2Id);
+    if (!p1 || !p2) return;
+    mappedObjects.push({
+      id: seg.id || `e2d_seg_${idx}`,
+      name: `Đoạn thẳng ${idx + 1}`,
+      layerId: 'layer_1',
+      visible: true,
+      locked: false,
+      zIndex: idx + 1,
+      type: 'shape',
+      shapeType: 'line',
+      strokePattern: seg.dashed ? 'dashed' : 'solid',
+      stroke: { color: seg.color || '#38bdf8', width: 2.5, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+      transform: { x: p1.x, y: p1.y, scaleX: 1, scaleY: 1, rotation: 0 },
+      params: { x2: p2.x, y2: p2.y, dashed: Boolean(seg.dashed) },
+    });
+  });
+
+  entities.circles.forEach((c, idx) => {
+    const center = ptMap.get(c.centerId);
+    if (!center || !c.radius) return;
+    mappedObjects.push({
+      id: c.id || `e2d_cir_${idx}`,
+      name: `Đường tròn ${idx + 1}`,
+      layerId: 'layer_1',
+      visible: true,
+      locked: false,
+      zIndex: 100 + idx,
+      type: 'shape',
+      shapeType: 'circle',
+      strokePattern: 'solid',
+      stroke: { color: c.color || '#38bdf8', width: 2.5, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+      transform: { x: center.x, y: center.y, scaleX: 1, scaleY: 1, rotation: 0 },
+      params: { radius: c.radius },
+    });
+  });
+
+  if (mappedObjects.length === 0) return null;
+  const geom = extractSketchGeometry(mappedObjects);
+  if (geom.vertices.length < 3) return null;
+  return buildCustomSolidFromVertices(geom, undefined, 4.5);
+}
+

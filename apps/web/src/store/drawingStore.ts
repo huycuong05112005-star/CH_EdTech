@@ -16,7 +16,7 @@ import {
   Vector2D,
   ShapeObject,
 } from '../core/drawing/types';
-import { computeBoundingBox, douglasPeucker } from '../core/drawing/algorithms';
+import { computeBoundingBox } from '../core/drawing/algorithms';
 import { extrudeProfile } from '../core/modeling3d/SketchTo3D';
 import { extractSketchGeometry, buildCustomSolidFromVertices } from '../core/modeling3d/TrueSketchTo3D';
 import {
@@ -719,6 +719,36 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
       lineJoin: 'round',
     };
 
+    const candidates: Vector2D[] = [];
+    Object.values(document.objects).forEach((o) => {
+      if (o.id === strokeId) return;
+      if (o.type === 'shape' && o.shapeType === 'line') {
+        candidates.push({ x: o.transform.x, y: o.transform.y });
+        candidates.push({ x: o.params.x2 ?? o.transform.x, y: o.params.y2 ?? o.transform.y });
+      } else if (o.type === 'shape' && o.params.vertices) {
+        candidates.push(...o.params.vertices);
+      } else if (o.type === 'shape' && (o.shapeType === 'rect' || o.shapeType === 'rounded_rect')) {
+        const rx = o.transform.x;
+        const ry = o.transform.y;
+        const rw = o.params.width || 0;
+        const rh = o.params.height || 0;
+        candidates.push({ x: rx, y: ry }, { x: rx + rw, y: ry }, { x: rx + rw, y: ry + rh }, { x: rx, y: ry + rh });
+      }
+    });
+
+    const snapToCorner = (pt: Vector2D) => {
+      let best = pt;
+      let minD = 28;
+      candidates.forEach((c) => {
+        const d = Math.hypot(c.x - pt.x, c.y - pt.y);
+        if (d < minD) {
+          minD = d;
+          best = c;
+        }
+      });
+      return best;
+    };
+
     if (recognition.type === 'circle') {
       converted = {
         id: newId,
@@ -729,6 +759,7 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
         zIndex: stroke.zIndex,
         type: 'shape',
         shapeType: 'circle',
+        strokePattern: stroke.strokePattern,
         stroke: { ...strokeProps, color: strokeProps.color || '#38bdf8', width: strokeProps.width || 2.5 },
         fill: { color: strokeProps.color || '#0284c7', opacity: 0.1, enabled: true },
         transform: { x: box.centerX, y: box.centerY, scaleX: 1, scaleY: 1, rotation: 0 },
@@ -744,63 +775,51 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
         zIndex: stroke.zIndex,
         type: 'shape',
         shapeType: 'rect',
+        strokePattern: stroke.strokePattern,
         stroke: { ...strokeProps, color: strokeProps.color || '#10b981', width: strokeProps.width || 2.5 },
         fill: { color: strokeProps.color || '#059669', opacity: 0.1, enabled: true },
         transform: { x: box.minX, y: box.minY, scaleX: 1, scaleY: 1, rotation: 0 },
         params: { width: box.width, height: box.height },
       };
-    } else if (recognition.type === 'triangle') {
-      const simplified = douglasPeucker(stroke.rawPoints || [], 18);
-      const triVerts = simplified.length >= 3 ? simplified.slice(0, 3) : [
-        { x: box.centerX, y: box.minY },
-        { x: box.maxX, y: box.maxY },
-        { x: box.minX, y: box.maxY },
-      ];
+    } else if (recognition.type === 'triangle' || recognition.type === 'polygon') {
+      const detected = recognition.detectedVertices;
+      const rawVerts =
+        detected && detected.length >= 3
+          ? detected
+          : recognition.type === 'triangle'
+          ? [
+              { x: box.centerX, y: box.minY },
+              { x: box.maxX, y: box.maxY },
+              { x: box.minX, y: box.maxY },
+            ]
+          : [
+              { x: box.minX + box.width * 0.18, y: box.minY },
+              { x: box.maxX, y: box.minY },
+              { x: box.maxX - box.width * 0.18, y: box.maxY },
+              { x: box.minX, y: box.maxY },
+            ];
+      const verts = rawVerts.map(snapToCorner);
+      const labels = verts.map((_, idx) => String.fromCharCode(65 + (idx % 26)));
       converted = {
         id: newId,
-        name: `Tam giác ABC`,
+        name: verts.length === 3 ? `Tam giác ABC` : verts.length === 4 ? `Tứ giác ABCD` : `Đa giác ${verts.length} đỉnh`,
         layerId: stroke.layerId,
         visible: true,
         locked: false,
         zIndex: stroke.zIndex,
         type: 'shape',
         shapeType: 'polygon',
+        strokePattern: stroke.strokePattern,
         stroke: { ...strokeProps, color: strokeProps.color || '#0284c7', width: strokeProps.width || 2.5 },
         fill: { color: strokeProps.color || '#0284c7', opacity: 0.1, enabled: true },
-        transform: { x: triVerts[0].x, y: triVerts[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
-        params: { vertices: triVerts, sides: 3, vertexLabels: ['A', 'B', 'C'] },
+        transform: { x: verts[0].x, y: verts[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
+        params: { vertices: verts, sides: verts.length, vertexLabels: labels },
       };
     } else {
       // Straight Segment: weld endpoints onto nearby existing vertices within 28px!
       const pts = stroke.rawPoints || [{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY }];
-      let p1 = { x: pts[0]?.x ?? box.minX, y: pts[0]?.y ?? box.minY };
-      let p2 = { x: pts[pts.length - 1]?.x ?? box.maxX, y: pts[pts.length - 1]?.y ?? box.maxY };
-
-      const candidates: Vector2D[] = [];
-      Object.values(document.objects).forEach((o) => {
-        if (o.id === strokeId) return;
-        if (o.type === 'shape' && o.shapeType === 'line') {
-          candidates.push({ x: o.transform.x, y: o.transform.y });
-          candidates.push({ x: o.params.x2 ?? o.transform.x, y: o.params.y2 ?? o.transform.y });
-        } else if (o.type === 'shape' && o.params.vertices) {
-          candidates.push(...o.params.vertices);
-        }
-      });
-
-      const snapToCorner = (pt: Vector2D) => {
-        let best = pt;
-        let minD = 28;
-        candidates.forEach((c) => {
-          const d = Math.hypot(c.x - pt.x, c.y - pt.y);
-          if (d < minD) {
-            minD = d;
-            best = c;
-          }
-        });
-        return best;
-      };
-      p1 = snapToCorner(p1);
-      p2 = snapToCorner(p2);
+      const p1 = snapToCorner({ x: pts[0]?.x ?? box.minX, y: pts[0]?.y ?? box.minY });
+      const p2 = snapToCorner({ x: pts[pts.length - 1]?.x ?? box.maxX, y: pts[pts.length - 1]?.y ?? box.maxY });
 
       converted = {
         id: newId,

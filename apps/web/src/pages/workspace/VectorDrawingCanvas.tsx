@@ -799,7 +799,8 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
         markDirty();
         return;
       }
-      const { stroke: st, fill: fl, document: doc, addObject: addObj, selectObject: selObj } = useDrawingStore.getState();
+      const { stroke: st, fill: fl, strokePattern: rawPat, document: doc, addObject: addObj, selectObject: selObj } = useDrawingStore.getState();
+      const pat: 'solid' | 'dashed' = rawPat === 'solid' ? 'solid' : 'dashed';
       const shapeId = `poly_${Date.now()}`;
       if (closeShape && pts.length >= 3) {
         const labels = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'].slice(0, pts.length);
@@ -812,6 +813,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
           zIndex: Object.keys(doc.objects).length + 1,
           type: 'shape',
           shapeType: 'polygon',
+          strokePattern: pat,
           stroke: { ...st },
           fill: { ...fl, enabled: true, opacity: 0.12 },
           transform: { x: pts[0].x, y: pts[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
@@ -829,6 +831,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
             zIndex: Object.keys(doc.objects).length + 1 + i,
             type: 'shape',
             shapeType: 'line',
+            strokePattern: pat,
             stroke: { ...st },
             transform: { x: pts[i].x, y: pts[i].y, scaleX: 1, scaleY: 1, rotation: 0 },
             params: { x2: pts[i + 1].x, y2: pts[i + 1].y },
@@ -1382,6 +1385,8 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
           params: { radius: r },
         };
       } else if (activeTool === 'shape_line') {
+        const rawPat = useDrawingStore.getState().strokePattern;
+        const linePat: 'solid' | 'dashed' = rawPat === 'solid' ? 'solid' : 'dashed';
         shapeObj = {
           id: shapeId,
           name: 'Đoạn thẳng',
@@ -1391,6 +1396,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
           zIndex: Object.keys(document.objects).length + 1,
           type: 'shape',
           shapeType: 'line',
+          strokePattern: linePat,
           stroke: { ...stroke },
           transform: { x: start.x, y: start.y, scaleX: 1, scaleY: 1, rotation: 0 },
           params: { x2: end.x, y2: end.y },

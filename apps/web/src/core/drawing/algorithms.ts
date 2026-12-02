@@ -311,16 +311,28 @@ export function recognizeSketch(strokePoints: PathPoint[]): SketchRecognitionRes
   const end = pts[pts.length - 1];
   const directDist = distance(start, end);
 
-  // Compute total path length
+  // Compute total path length and bounding dimensions
   let totalLength = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    totalLength += distance(pts[i], pts[i + 1]);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    if (i < pts.length - 1) {
+      totalLength += distance(p, pts[i + 1]);
+    }
   }
+  const w = Math.max(1, maxX - minX);
+  const h = Math.max(1, maxY - minY);
 
-  const isClosed = directDist < 30 || directDist / totalLength < 0.12;
+  const isClosed =
+    pts.length > 8 &&
+    (directDist < Math.max(36, Math.hypot(w, h) * 0.2) || directDist / Math.max(1, totalLength) < 0.14);
 
   // 1. Check Straight Line Segment (generous human mouse threshold)
-  if (!isClosed && directDist > 20 && directDist / totalLength > 0.88) {
+  if (!isClosed && directDist > 20 && directDist / Math.max(1, totalLength) > 0.88) {
     return {
       recognized: true,
       type: 'segment',
@@ -347,8 +359,8 @@ export function recognizeSketch(strokePoints: PathPoint[]): SketchRecognitionRes
     const variance = radii.reduce((sum, r) => sum + (r - avgRadius) ** 2, 0) / radii.length;
     const stdDev = Math.sqrt(variance);
 
-    // If radius coefficient of variation < 0.14 -> It's a Circle!
-    if (stdDev / avgRadius < 0.14) {
+    // If radius coefficient of variation < 0.14 and aspect roughly round -> Circle!
+    if (avgRadius > 14 && stdDev / avgRadius < 0.14 && Math.abs(w - h) < Math.max(w, h) * 0.35) {
       return {
         recognized: true,
         type: 'circle',
@@ -357,28 +369,99 @@ export function recognizeSketch(strokePoints: PathPoint[]): SketchRecognitionRes
       };
     }
 
-    // Simplify to find prominent polygon corners
-    const simplified = douglasPeucker(pts, 12);
-    // Remove duplicate end if closed
-    const vertices = simplified.length > 2 && distance(simplified[0], simplified[simplified.length - 1]) < 20
-      ? simplified.slice(0, -1)
-      : simplified;
+    // Split closed loop at farthest point from start so Douglas-Peucker does not collapse
+    let farIdx = 1;
+    let maxDistFromStart = -1;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const d = distance(pts[0], pts[i]);
+      if (d > maxDistFromStart) {
+        maxDistFromStart = d;
+        farIdx = i;
+      }
+    }
+
+    const eps = Math.max(10, Math.min(24, Math.hypot(w, h) * 0.045));
+    const half1 = douglasPeucker(pts.slice(0, farIdx + 1), eps);
+    const half2 = douglasPeucker(pts.slice(farIdx), eps);
+    const rawLoop = [...half1.slice(0, -1), ...half2.slice(0, -1)];
+
+    // Deduplicate close vertices
+    const deduped: Vector2D[] = [];
+    for (const p of rawLoop) {
+      if (deduped.length === 0 || distance(deduped[deduped.length - 1], p) > 20) {
+        deduped.push(p);
+      }
+    }
+    if (deduped.length > 2 && distance(deduped[0], deduped[deduped.length - 1]) < 22) {
+      deduped.pop();
+    }
+
+    // Remove nearly-collinear intermediate vertices around closed loop
+    const vertices: Vector2D[] = [];
+    for (let i = 0; i < deduped.length; i++) {
+      const prev = deduped[(i - 1 + deduped.length) % deduped.length];
+      const curr = deduped[i];
+      const next = deduped[(i + 1) % deduped.length];
+      const v1x = curr.x - prev.x;
+      const v1y = curr.y - prev.y;
+      const v2x = next.x - curr.x;
+      const v2y = next.y - curr.y;
+      const l1 = Math.hypot(v1x, v1y);
+      const l2 = Math.hypot(v2x, v2y);
+      if (l1 > 1e-3 && l2 > 1e-3) {
+        const cosA = (v1x * v2x + v1y * v2y) / (l1 * l2);
+        if (cosA > 0.94 && deduped.length > 3) continue;
+      }
+      vertices.push(curr);
+    }
 
     if (vertices.length === 3) {
       return {
         recognized: true,
         type: 'triangle',
-        confidence: 0.88,
+        confidence: 0.9,
+        detectedVertices: vertices,
         description: 'Tam giác (3 đỉnh A, B, C)',
       };
     }
 
     if (vertices.length === 4) {
+      let axisAlignedEdges = 0;
+      for (let i = 0; i < 4; i++) {
+        const a = vertices[i];
+        const b = vertices[(i + 1) % 4];
+        const dx = Math.abs(b.x - a.x);
+        const dy = Math.abs(b.y - a.y);
+        const len = Math.hypot(dx, dy) || 1;
+        if (dx / len < 0.2 || dy / len < 0.2) axisAlignedEdges++;
+      }
+
+      if (axisAlignedEdges === 4) {
+        return {
+          recognized: true,
+          type: 'rect',
+          confidence: 0.88,
+          detectedVertices: vertices,
+          description: 'Hình chữ nhật',
+        };
+      }
+
       return {
         recognized: true,
-        type: 'rect',
-        confidence: 0.85,
-        description: 'Tứ giác / Hình chữ nhật',
+        type: 'polygon',
+        confidence: 0.88,
+        detectedVertices: vertices,
+        description: 'Hình bình hành / Tứ giác (4 đỉnh)',
+      };
+    }
+
+    if (vertices.length >= 5 && vertices.length <= 8) {
+      return {
+        recognized: true,
+        type: 'polygon',
+        confidence: 0.84,
+        detectedVertices: vertices,
+        description: `Đa giác ${vertices.length} cạnh`,
       };
     }
   }
