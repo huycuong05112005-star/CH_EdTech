@@ -27,67 +27,79 @@ export const LandingPage: React.FC = () => {
   const [isJoinClassOpen, setIsJoinClassOpen] = useState(false);
 
   return (
-    <div className="w-full space-y-16 py-8 font-sans transition-colors">
-      {/* 1. Hero Section */}
-      <section className="max-w-5xl mx-auto px-4 text-center space-y-5">
-        {/* Subtle status tag */}
-        <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300">
-          <span className="w-2 h-2 rounded-full bg-emerald-500" />
-          <span>CH EdTech &bull; Nền tảng Hình Học & Giảng Dạy Toán Số</span>
-        </div>
+    <div className="w-full space-y-16 py-8 md:py-12 font-sans transition-colors">
+      {/* 1. Asymmetric Spatial Hero Section */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+          {/* Left Column: High-Impact Editorial Value Proposition */}
+          <div className="lg:col-span-5 space-y-5 text-center lg:text-left">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary-50 dark:bg-primary-950/60 border border-primary-200 dark:border-primary-800/70 text-[11px] font-semibold text-primary-700 dark:text-primary-300">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>CH EdTech 3.0 &bull; Spatial CAD & Smart Ink</span>
+            </div>
 
-        {/* Clean, proportional title */}
-        <h1 className="text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight">
-          Trực quan hóa Hình học Không gian{' '}
-          <span className="text-primary-600 dark:text-primary-400">
-            chuẩn mực giáo dục
-          </span>
-        </h1>
+            <h1 className="text-3xl sm:text-4xl xl:text-[42px] font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.15]">
+              Vẽ Hình Toán Học{' '}
+              <span className="bg-gradient-to-r from-primary-600 via-sky-500 to-indigo-600 dark:from-primary-400 dark:to-sky-400 bg-clip-text text-transparent">
+                Chuẩn 3D Tức Thì
+              </span>
+            </h1>
 
-        {/* Subtitle */}
-        <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base max-w-2xl mx-auto leading-relaxed">
-          Tích hợp công cụ CAD 3D giải tích, nhận diện khối từ nét vẽ phác thảo, bảng phấn số và bộ soạn thảo đề thi in A4 chuẩn chương trình phổ thông.
-        </p>
+            <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-[15px] leading-relaxed max-w-xl mx-auto lg:mx-0">
+              Phác thảo 2D với công nghệ nắn nét thông minh, xem trước song song <strong className="text-slate-800 dark:text-white">2D | 3D trực tiếp</strong>, cắt xẻ thiết diện không gian và soạn đề thi A4 chuẩn sư phạm.
+            </p>
 
-        {/* Action Button Row */}
-        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-          <Link
-            to="/workspace?mode=geometry-3d"
-            className="px-4 py-2 bg-primary-600 hover:bg-primary-500 text-white rounded-lg text-xs sm:text-sm font-medium flex items-center space-x-1.5 shadow-sm transition-colors"
-          >
-            <Box className="w-4 h-4" />
-            <span>Mở Không Gian 3D</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+            {/* Primary CTA Stack */}
+            <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2.5 pt-1">
+              <Link
+                to="/workspace?mode=freeform-draw"
+                className="px-4 py-2.5 bg-gradient-to-r from-primary-600 to-indigo-600 hover:from-primary-500 hover:to-indigo-500 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 shadow-lg shadow-primary-600/20 transition-all hover:-translate-y-0.5 whitespace-nowrap"
+              >
+                <PenTool className="w-4 h-4" />
+                <span>Vẽ & Chuyển 3D Ngay</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
 
-          <Link
-            to="/workspace?mode=freeform-draw"
-            className="px-4 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-800 rounded-lg text-xs sm:text-sm font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
-          >
-            <PenTool className="w-4 h-4 text-sky-500" />
-            <span>Bảng Vẽ Tự Do</span>
-          </Link>
+              <Link
+                to="/workspace?mode=geometry-3d"
+                className="px-4 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-2 transition-all shadow-xs whitespace-nowrap"
+              >
+                <Box className="w-4 h-4 text-sky-500" />
+                <span>Không Gian 3D</span>
+              </Link>
 
-          <Link
-            to="/soan-de"
-            className="px-4 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-800 rounded-lg text-xs sm:text-sm font-medium flex items-center space-x-1.5 transition-colors shadow-xs"
-          >
-            <FileText className="w-4 h-4 text-emerald-500" />
-            <span>Soạn Đề Thi A4</span>
-          </Link>
+              <button
+                onClick={() => setIsJoinClassOpen(true)}
+                className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Vào lớp bằng mã</span>
+              </button>
+            </div>
 
-          <button
-            onClick={() => setIsJoinClassOpen(true)}
-            className="px-3.5 py-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 rounded-lg text-xs sm:text-sm font-medium flex items-center space-x-1.5 transition-colors"
-          >
-            <KeyRound className="w-4 h-4" />
-            <span>Nhập mã lớp học</span>
-          </button>
-        </div>
+            {/* Compact Trust / Feature Strip */}
+            <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80 grid grid-cols-3 gap-3 text-left">
+              <div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white">60 FPS WebGL</div>
+                <div className="text-[11px] text-slate-500">Xoay & Cắt thiết diện</div>
+              </div>
+              <div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white">Smart Ink 2D</div>
+                <div className="text-[11px] text-slate-500">Tự nắn nét & Bắt 1/2</div>
+              </div>
+              <div>
+                <div className="text-sm font-bold text-slate-900 dark:text-white">Chuẩn SGK</div>
+                <div className="text-[11px] text-slate-500">Xuất Word / PDF A4</div>
+              </div>
+            </div>
+          </div>
 
-        {/* Interactive CAD Viewport */}
-        <div className="pt-4">
-          <InteractiveHeroPlayground />
+          {/* Right Column: Live Interactive 3D CAD Viewport */}
+          <div className="lg:col-span-7">
+            <div className="rounded-2xl p-1.5 bg-gradient-to-br from-slate-200/80 via-sky-200/40 to-indigo-200/60 dark:from-slate-800 dark:via-sky-950/40 dark:to-indigo-950/40 shadow-2xl">
+              <InteractiveHeroPlayground />
+            </div>
+          </div>
         </div>
       </section>
 

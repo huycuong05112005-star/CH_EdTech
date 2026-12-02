@@ -15,6 +15,7 @@ import { ContextualToolOptions } from '../../components/workspace/ContextualTool
 import { ProfessionalToolRail } from '../../components/workspace/ProfessionalToolRail';
 import { AiDrawingAssistantSidebar } from '../../components/workspace/AiDrawingAssistantSidebar';
 import { DockablePropertiesInspector } from '../../components/workspace/DockablePropertiesInspector';
+import { LiveSplit3DPreview } from '../../components/workspace/LiveSplit3DPreview';
 import { FlyoutToolbar } from './FlyoutToolbar';
 import { ThemeToggle } from '../../components/ThemeToggle';
 import { AiAssistantDrawer } from './AiAssistantDrawer';
@@ -46,6 +47,8 @@ import {
   Monitor,
   FileText,
   Tv,
+  ChevronDown,
+  Layers,
 } from 'lucide-react';
 
 export const AdvancedWorkspace: React.FC = () => {
@@ -55,9 +58,8 @@ export const AdvancedWorkspace: React.FC = () => {
   const {
     document: drawingDoc,
     setTitle: setDrawingTitle,
-    activeTool: activeDrawingTool,
-    zoom: drawingZoom,
-    snapToGeometry,
+    isLive3DSplit,
+    setLive3DSplit,
     activeExtrudedPolyhedron,
     setActiveExtrudedPolyhedron,
     extrudeSelected,
@@ -71,6 +73,7 @@ export const AdvancedWorkspace: React.FC = () => {
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
   const [is3DBuilderOpen, setIs3DBuilderOpen] = useState(false);
   const [isPresentationMode, setIsPresentationMode] = useState(false);
+  const [isStudiosMenuOpen, setIsStudiosMenuOpen] = useState(false);
   const [isDashedActive, setIsDashedActive] = useState(false);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
 
@@ -178,44 +181,50 @@ export const AdvancedWorkspace: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-screen w-full bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 overflow-hidden font-sans transition-colors">
-      {/* 1. Master Top Navigation Bar (Sleek 44px) */}
-      <header className="h-11 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between shrink-0 z-20 shadow-xs transition-colors">
-        {/* Brand & Document Name */}
-        <div className="flex items-center space-x-2.5">
+    <div className="flex flex-col h-screen w-full bg-slate-50 dark:bg-[#070b14] text-slate-800 dark:text-slate-100 overflow-hidden font-sans transition-colors">
+      {/* 1. Sleek Single-Line Top Navigation Bar (h-12, zero text wrapping) */}
+      <header className="h-12 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-3 flex items-center justify-between gap-3 shrink-0 z-30 transition-colors">
+        {/* Left: Brand & Editable Document Title */}
+        <div className="flex items-center gap-2 shrink-0 min-w-0">
           <button
             onClick={() => navigate('/')}
-            className="flex items-center space-x-2 text-primary-600 dark:text-primary-400 font-bold text-sm hover:opacity-85 transition-opacity"
+            className="flex items-center gap-2 text-primary-600 dark:text-primary-400 font-bold text-sm hover:opacity-85 transition-opacity whitespace-nowrap shrink-0"
+            title="Về trang chủ CH EdTech"
           >
-            <div className="w-6 h-6 rounded-lg bg-primary-600 flex items-center justify-center text-white shadow-md">
-              <Compass className="w-3.5 h-3.5" />
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-primary-500 to-indigo-600 flex items-center justify-center text-white shadow-sm shrink-0">
+              <Compass className="w-4 h-4" />
             </div>
-            <span className="hidden sm:inline font-bold">CH EdTech</span>
+            <span className="hidden lg:inline font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+              CH EdTech
+            </span>
           </button>
-          <span className="text-slate-300 dark:text-slate-700">|</span>
-          <div className="flex items-center space-x-1.5">
+
+          <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">/</span>
+
+          <div className="hidden sm:flex items-center gap-1.5 min-w-0">
             <input
               type="text"
               value={drawingDoc.title}
               onChange={(e) => setDrawingTitle(e.target.value)}
-              className="bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-800 focus:ring-1 focus:ring-primary-500 rounded px-1.5 py-0.5 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-transparent focus:border-slate-300 dark:focus:border-slate-700 outline-none max-w-[140px] truncate"
+              className="bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 focus:ring-1 focus:ring-primary-500 rounded-md px-2 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 border border-transparent focus:border-slate-300 dark:focus:border-slate-700 outline-none w-32 xl:w-44 truncate"
               title="Nhấn để đổi tên tài liệu"
             />
-            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium px-1 py-0.2 bg-emerald-50 dark:bg-emerald-950/40 rounded border border-emerald-200 dark:border-emerald-800">
-              Đã lưu ✓
-            </span>
+            <span
+              className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+              title="Tự động lưu cục bộ"
+            />
           </div>
         </div>
 
-        {/* 6 Core Mathematical Drawing & Computation Modes Switcher */}
-        <div className="flex items-center space-x-0.5 bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
+        {/* Center: Clean Segmented Mode Switcher (Never wraps!) */}
+        <nav className="flex items-center gap-0.5 bg-slate-100/90 dark:bg-slate-950/90 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 shrink-0">
           {[
-            { id: 'geometry-3d', label: 'Không Gian 3D', icon: Box },
-            { id: 'freeform-draw', label: 'Vẽ Tự Do', icon: Paintbrush },
-            { id: 'geometry-2d', label: 'Hình 2D', icon: Shapes },
-            { id: 'graphing-2d', label: 'Đồ Thị', icon: LineChart },
-            { id: 'algebra', label: 'Đại Số & CAS', icon: Binary },
-            { id: 'whiteboard', label: 'Bảng Phấn', icon: PenTool },
+            { id: 'geometry-3d', label: 'Không Gian 3D', short: '3D', icon: Box },
+            { id: 'freeform-draw', label: 'Vẽ & Dựng Hình', short: 'Vẽ', icon: Paintbrush },
+            { id: 'geometry-2d', label: 'Hình 2D', short: '2D', icon: Shapes },
+            { id: 'graphing-2d', label: 'Đồ Thị', short: 'Đồ Thị', icon: LineChart },
+            { id: 'algebra', label: 'CAS & Đại Số', short: 'CAS', icon: Binary },
+            { id: 'whiteboard', label: 'Bảng Phấn', short: 'Bảng', icon: PenTool },
           ].map((item) => {
             const Icon = item.icon;
             const isActive = mode === item.id || (item.id === 'graphing-2d' && mode === 'graphing-3d');
@@ -232,119 +241,151 @@ export const AdvancedWorkspace: React.FC = () => {
                   }
                   setMode(item.id as WorkspaceMode);
                 }}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center space-x-1.5 transition-all ${
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'bg-primary-600 text-white shadow-xs font-semibold'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-900'
+                    ? 'bg-primary-600 text-white shadow-sm font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-white/70 dark:hover:bg-slate-800/70'
                 }`}
                 title={item.label}
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">{item.label}</span>
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">{item.label}</span>
+                <span className="hidden sm:inline xl:hidden">{item.short}</span>
               </button>
             );
           })}
-        </div>
+        </nav>
 
-        {/* Right Action Bar */}
-        <div className="flex items-center space-x-1.5">
-          {/* External Dedicated Studios: Soạn Đề A4 & Slide */}
-          <button
-            onClick={() => navigate('/soan-de')}
-            className="hidden lg:flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-xs font-semibold hover:bg-emerald-100 transition-colors"
-            title="Mở Studio Soạn Đề A4 & Lời Giải SGK"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>Soạn Đề A4 ↗</span>
-          </button>
+        {/* Right: Studios Menu, Calculator, AI Assistant, Account */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Unified Pedagogical Studios Dropdown */}
+          <div className="relative">
+            <button
+              onClick={() => setIsStudiosMenuOpen((v) => !v)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              title="Mở Studio Soạn Đề A4, Slide Bài Giảng & Bảng Lệnh"
+            >
+              <Layers className="w-3.5 h-3.5 text-indigo-500" />
+              <span className="hidden md:inline">Studio</span>
+              <ChevronDown className="w-3 h-3 opacity-60" />
+            </button>
 
-          <button
-            onClick={() => navigate('/slides')}
-            className="hidden xl:flex items-center space-x-1 px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800 text-xs font-semibold hover:bg-indigo-100 transition-colors"
-            title="Mở Studio Soạn Slide Bài Giảng Giảng Dạy"
-          >
-            <Tv className="w-3.5 h-3.5" />
-            <span>Slide ↗</span>
-          </button>
-          {/* Button: Máy Tính & Công Thức */}
+            {isStudiosMenuOpen && (
+              <div
+                onMouseLeave={() => setIsStudiosMenuOpen(false)}
+                className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl p-1.5 z-50 space-y-0.5"
+              >
+                <button
+                  onClick={() => {
+                    setIsStudiosMenuOpen(false);
+                    navigate('/soan-de');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 flex items-center gap-2.5"
+                >
+                  <FileText className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Soạn Đề Thi A4</div>
+                    <div className="text-[10px] text-slate-400">Xuất PDF chuẩn in & lời giải</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => {
+                    setIsStudiosMenuOpen(false);
+                    navigate('/slides');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center gap-2.5"
+                >
+                  <Tv className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <div>
+                    <div className="font-semibold">Slide Bài Giảng</div>
+                    <div className="text-[10px] text-slate-400">Trình chiếu tương tác 3D</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => {
+                    setIsStudiosMenuOpen(false);
+                    setIsCommandPaletteOpen(true);
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Search className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span className="font-semibold">Bảng Lệnh Nhanh</span>
+                  </span>
+                  <kbd className="text-[10px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded font-mono">⌘K</kbd>
+                </button>
+                <button
+                  onClick={() => {
+                    setIsStudiosMenuOpen(false);
+                    handleExportJson();
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                >
+                  <Download className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span className="font-semibold">Tải xuống (.chmath)</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Scientific Calculator Toggle */}
           <button
             onClick={() => setIsCalculatorOpen((prev) => !prev)}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap ${
               isCalculatorOpen
                 ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+                : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/80 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
             }`}
-            title="Mở máy tính khoa học CAS & bảng công thức giải tức thì"
+            title="Máy tính khoa học CAS & Bảng công thức"
           >
-            <Calculator className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" />
-            <span className="hidden sm:inline">Máy Tính & CAS</span>
+            <Calculator className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">CAS</span>
           </button>
 
-          {/* Quick Command Search Button */}
-          <button
-            onClick={() => setIsCommandPaletteOpen(true)}
-            className="hidden md:flex items-center space-x-1.5 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs transition-colors"
-            title="Mở bảng lệnh nhanh (Ctrl+K)"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span className="text-[11px]">Lệnh...</span>
-            <kbd className="text-[9px] bg-slate-200 dark:bg-slate-700 px-1 py-0.5 rounded font-mono">⌘K</kbd>
-          </button>
-
-          {/* AI Assistant Button */}
+          {/* AI Assistant Toggle */}
           <button
             onClick={() => setShowAiDrawer((prev) => !prev)}
-            className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-all shadow-xs ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap ${
               showAiDrawer
-                ? 'bg-gradient-to-r from-amber-500 to-primary-600 text-white'
-                : 'bg-primary-50 dark:bg-slate-800 text-primary-600 dark:text-primary-400 hover:bg-primary-100 dark:hover:bg-slate-700 border border-primary-200 dark:border-slate-700'
+                ? 'bg-gradient-to-r from-amber-500 to-primary-600 text-white shadow-sm'
+                : 'bg-primary-50 dark:bg-primary-950/60 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800/80 hover:bg-primary-100 dark:hover:bg-primary-900/50'
             }`}
-            title="Mở AI Trợ Lý Toán Học"
+            title="AI Trợ Lý Toán Học & Giải Bài Tập"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">AI Trợ Lý</span>
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">AI</span>
           </button>
 
-          {/* Teacher Presentation Mode */}
+          {/* Presentation Mode */}
           <button
             onClick={() => setIsPresentationMode((prev) => !prev)}
-            className={`p-1.5 rounded-lg text-xs font-bold transition-all ${
+            className={`p-1.5 rounded-lg transition-all hidden sm:flex items-center justify-center ${
               isPresentationMode
                 ? 'bg-amber-500 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
             }`}
-            title="Chế độ Giảng Dạy & Trình Chiếu (Màn hình lớn)"
+            title="Chế độ Giảng Dạy & Trình Chiếu"
           >
             <Monitor className="w-3.5 h-3.5" />
           </button>
 
-          {/* Export button */}
-          <button
-            onClick={handleExportJson}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
-            title="Lưu bản dựng (.chmath JSON)"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Theme Switcher */}
           <ThemeToggle variant="icon" />
 
           {/* User Account / Login */}
           {user ? (
             <button
-              onClick={() => navigate(user.role === 'ROLE_TEACHER' ? '/teacher' : '/student')}
-              className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 transition-colors flex items-center space-x-1.5"
+              onClick={() => navigate(user.role === 'ROLE_TEACHER' ? '/teacher' : user.role === 'ROLE_ADMIN' ? '/admin' : '/student')}
+              className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 transition-colors flex items-center gap-1.5 whitespace-nowrap"
             >
-              <GraduationCap className="w-3.5 h-3.5 text-primary-500" />
-              <span>{(user.fullName || user.email || 'Tôi').split(' ')[0]}</span>
+              <GraduationCap className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+              <span>{(user.fullName || user.email || 'Tôi').split(' ').slice(-1)[0]}</span>
             </button>
           ) : (
             <button
               onClick={() => navigate('/login')}
-              className="px-2.5 py-1 bg-primary-600 hover:bg-primary-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1 shadow-sm transition-colors"
+              className="px-3 py-1.5 bg-primary-600 hover:bg-primary-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap"
             >
-              <LogIn className="w-3.5 h-3.5" />
+              <LogIn className="w-3.5 h-3.5 shrink-0" />
               <span>Đăng nhập</span>
             </button>
           )}
@@ -385,8 +426,22 @@ export const AdvancedWorkspace: React.FC = () => {
                 onToggleAi={() => setIsAiDrawingAssistantOpen((prev) => !prev)}
                 isAiOpen={isAiDrawingAssistantOpen}
               />
-              <VectorDrawingCanvas onOpen3D={() => setMode('geometry-3d')} />
-              <DockablePropertiesInspector onOpen3DStudio={() => setMode('geometry-3d')} />
+              <div className="flex-1 relative h-full min-w-0">
+                <VectorDrawingCanvas onOpen3D={() => setMode('geometry-3d')} />
+              </div>
+              {isLive3DSplit && (
+                <LiveSplit3DPreview
+                  onExpand3D={() => {
+                    useWorkspaceStore.getState().setActive3DPreset(null as any);
+                    extrudeSelected(4.5);
+                    setMode('geometry-3d');
+                  }}
+                  onClose={() => setLive3DSplit(false)}
+                />
+              )}
+              {!isLive3DSplit && (
+                <DockablePropertiesInspector onOpen3DStudio={() => setMode('geometry-3d')} />
+              )}
               <AiDrawingAssistantSidebar
                 isOpen={isAiDrawingAssistantOpen}
                 onClose={() => setIsAiDrawingAssistantOpen(false)}
@@ -494,44 +549,8 @@ export const AdvancedWorkspace: React.FC = () => {
         }}
       />
 
-      {/* 4. Bottom Guided Status Bar */}
-      {mode === 'freeform-draw' ? (
-        <footer className="h-7 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 shrink-0 select-none">
-          <div className="flex items-center space-x-3">
-            <div className="flex items-center space-x-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span className="font-medium text-slate-800 dark:text-slate-200">
-                {activeDrawingTool === 'select' && 'Công cụ Chọn / Biến đổi (V)'}
-                {activeDrawingTool === 'direct_select' && 'Chỉnh sửa Điểm điều khiển Bézier (A)'}
-                {activeDrawingTool === 'pen' && 'Bút vẽ Catmull-Rom (P)'}
-                {activeDrawingTool === 'pencil' && 'Bút chì mỹ thuật (P)'}
-                {activeDrawingTool === 'brush' && 'Cọ vẽ thư pháp (B)'}
-                {activeDrawingTool === 'highlighter' && 'Bút dạ quang (H)'}
-                {activeDrawingTool === 'eraser' && 'Tẩy xóa nét vẽ (E)'}
-                {activeDrawingTool === 'bezier_pen' && 'Bút vẽ đường cong Bézier Spline'}
-                {(activeDrawingTool.startsWith('shape_') || activeDrawingTool.startsWith('geom_')) && 'Hình học tham số & Bắt điểm'}
-              </span>
-            </div>
-            <span className="text-slate-300 dark:text-slate-700">|</span>
-            <span className="text-[10px] text-slate-500">
-              {snapToGeometry ? 'Bắt điểm: Bật (G)' : 'Bắt điểm: Tắt (G)'}
-            </span>
-            <span className="text-slate-300 dark:text-slate-700">|</span>
-            <span className="text-[10px] text-slate-500">
-              Tỉ lệ: {Math.round(drawingZoom * 100)}%
-            </span>
-          </div>
-          <div className="hidden sm:flex items-center space-x-2 text-[10px] text-slate-400 dark:text-slate-500">
-            <span>Cuộn chuột: Zoom</span>
-            <span>&bull;</span>
-            <span>Space + Kéo: Di chuyển khung vẽ</span>
-            <span>&bull;</span>
-            <span>Shift: Giữ thẳng hàng</span>
-            <span>&bull;</span>
-            <span>Ctrl+Z: Hoàn tác</span>
-          </div>
-        </footer>
-      ) : mode === 'geometry-2d' && toolStatus ? (
+      {/* 4. Bottom Guided Status Bar (Only for geometry-2d) */}
+      {mode === 'geometry-2d' && toolStatus ? (
         <footer className="h-7 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 shrink-0 transition-colors">
           <div className="flex items-center space-x-2">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />

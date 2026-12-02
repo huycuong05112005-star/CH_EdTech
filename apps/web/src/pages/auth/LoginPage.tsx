@@ -137,24 +137,24 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-md mx-auto my-12 p-8 bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl space-y-6 font-sans">
+    <div className="max-w-md mx-auto my-12 p-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl dark:shadow-2xl space-y-6 font-sans transition-colors">
       <div className="text-center space-y-2">
-        <div className="w-12 h-12 mx-auto rounded-xl bg-primary-600/10 border border-primary-500/20 flex items-center justify-center text-primary-400">
+        <div className="w-12 h-12 mx-auto rounded-xl bg-primary-50 dark:bg-primary-600/10 border border-primary-200 dark:border-primary-500/20 flex items-center justify-center text-primary-600 dark:text-primary-400">
           <LogIn className="w-6 h-6" />
         </div>
-        <h1 className="text-2xl font-bold text-white tracking-tight">Đăng Nhập CH EdTech</h1>
-        <p className="text-xs text-slate-400">Hệ thống phân quyền độc lập: Admin, Teacher, Student</p>
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">Đăng Nhập CH EdTech</h1>
+        <p className="text-xs text-slate-500 dark:text-slate-400">Hệ thống phân quyền độc lập: Admin, Teacher, Student</p>
       </div>
 
       {error && (
-        <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs flex items-center gap-2">
+        <div className="p-3 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-xl text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {successRole && (
-        <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-400 text-xs flex items-center gap-2">
+        <div className="p-3 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 rounded-xl text-emerald-700 dark:text-emerald-400 text-xs flex items-center gap-2">
           <Check className="w-4 h-4 shrink-0" />
           <span>Đăng nhập thành công! Đang chuyển hướng...</span>
         </div>
@@ -162,46 +162,46 @@ export const LoginPage: React.FC = () => {
 
       <form onSubmit={handleLogin} className="space-y-4">
         <div>
-          <label className="block text-xs font-semibold text-slate-300 mb-1">Email</label>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Email</label>
           <input
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
-            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-primary-500 transition-colors"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-primary-500 transition-colors"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-300 mb-1">Mật khẩu</label>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Mật khẩu</label>
           <input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
-            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white text-sm focus:outline-none focus:border-primary-500 transition-colors"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-primary-500 transition-colors"
           />
         </div>
 
         <button
           type="submit"
           disabled={loading}
-          className="w-full py-3 rounded-xl bg-primary-600 hover:bg-primary-500 disabled:opacity-50 text-white font-semibold text-sm transition-all shadow-lg shadow-primary-600/25 flex items-center justify-center gap-2"
+          className="w-full py-3 rounded-xl bg-primary-600 hover:bg-primary-500 disabled:opacity-50 text-white font-semibold text-sm transition-all shadow-lg shadow-primary-600/20 flex items-center justify-center gap-2"
         >
           {loading ? 'Đang xác thực...' : 'Đăng Nhập'}
         </button>
       </form>
 
       {/* Quick Test Presets (Instant 1-Click Login) */}
-      <div className="pt-4 border-t border-slate-800 space-y-2">
-        <span className="text-[11px] text-slate-400 block uppercase font-mono tracking-wider">
+      <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 block uppercase font-mono tracking-wider">
           Đăng nhập nhanh 1-Click (Demo & Kiểm thử):
         </span>
         <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => handleDirectLogin('ROLE_ADMIN')}
-            className="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-red-500/60 text-xs text-red-400 font-semibold flex items-center justify-center gap-1.5 transition-all hover:-translate-y-0.5"
+            className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-red-400 text-xs text-red-600 dark:text-red-400 font-semibold flex items-center justify-center gap-1.5 transition-all hover:-translate-y-0.5"
             title="Đăng nhập với vai trò Quản trị viên"
           >
             <Shield className="w-3.5 h-3.5" />
@@ -210,7 +210,7 @@ export const LoginPage: React.FC = () => {
           <button
             type="button"
             onClick={() => handleDirectLogin('ROLE_TEACHER')}
-            className="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-primary-500/60 text-xs text-primary-400 font-semibold flex items-center justify-center gap-1.5 transition-all hover:-translate-y-0.5"
+            className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-primary-400 text-xs text-primary-600 dark:text-primary-400 font-semibold flex items-center justify-center gap-1.5 transition-all hover:-translate-y-0.5"
             title="Đăng nhập với vai trò Giáo viên"
           >
             <GraduationCap className="w-3.5 h-3.5" />
@@ -219,7 +219,7 @@ export const LoginPage: React.FC = () => {
           <button
             type="button"
             onClick={() => handleDirectLogin('ROLE_STUDENT')}
-            className="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-emerald-500/60 text-xs text-emerald-400 font-semibold flex items-center justify-center gap-1.5 transition-all hover:-translate-y-0.5"
+            className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex items-center justify-center gap-1.5 transition-all hover:-translate-y-0.5"
             title="Đăng nhập với vai trò Học sinh"
           >
             <BookOpen className="w-3.5 h-3.5" />

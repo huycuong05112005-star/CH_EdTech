@@ -319,8 +319,8 @@ export function recognizeSketch(strokePoints: PathPoint[]): SketchRecognitionRes
 
   const isClosed = directDist < 30 || directDist / totalLength < 0.12;
 
-  // 1. Check Straight Line Segment
-  if (!isClosed && directDist / totalLength > 0.94) {
+  // 1. Check Straight Line Segment (generous human mouse threshold)
+  if (!isClosed && directDist > 20 && directDist / totalLength > 0.88) {
     return {
       recognized: true,
       type: 'segment',

@@ -1311,6 +1311,9 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       const smoothed = smoothStrokePoints(pts);
       const strokeId = `stroke_${Date.now()}`;
 
+      const rawPattern = useDrawingStore.getState().strokePattern;
+      const strokePat: 'solid' | 'dashed' = rawPattern === 'solid' ? 'solid' : 'dashed';
+
       const newStroke: FreehandStrokeObject = {
         id: strokeId,
         name: `Nét vẽ tự do ${Object.keys(document.objects).length + 1}`,
@@ -1321,6 +1324,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
         type: 'freehand_stroke',
         tool: (activeTool as FreehandStrokeObject['tool']) || 'pen',
         stroke: { ...stroke },
+        strokePattern: strokePat,
         transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
         rawPoints: pts,
         smoothedPoints: smoothed,

@@ -16,7 +16,7 @@ import {
   Vector2D,
   ShapeObject,
 } from '../core/drawing/types';
-import { computeBoundingBox } from '../core/drawing/algorithms';
+import { computeBoundingBox, douglasPeucker } from '../core/drawing/algorithms';
 import { extrudeProfile } from '../core/modeling3d/SketchTo3D';
 import { extractSketchGeometry, buildCustomSolidFromVertices } from '../core/modeling3d/TrueSketchTo3D';
 import {
@@ -55,6 +55,7 @@ interface DrawingState {
   activeRecognition: SketchRecognitionResult | null;
   recognizedStrokeId: string | null;
   autoShape: boolean;
+  isLive3DSplit: boolean;
   strokePattern: 'solid' | 'dashed' | 'dashdot';
 
   // 3D Extrusion Output
@@ -69,6 +70,7 @@ interface DrawingState {
   setStroke: (updates: Partial<StrokeStyle>) => void;
   setFill: (updates: Partial<FillStyle>) => void;
   setAutoShape: (enabled: boolean) => void;
+  setLive3DSplit: (enabled: boolean) => void;
   setStrokePattern: (pattern: 'solid' | 'dashed' | 'dashdot') => void;
   setZoom: (zoom: number | ((prev: number) => number)) => void;
   setPan: (pan: Vector2D | ((prev: Vector2D) => Vector2D)) => void;
@@ -268,7 +270,8 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
 
   activeRecognition: null,
   recognizedStrokeId: null,
-  autoShape: false,
+  autoShape: true,
+  isLive3DSplit: false,
   strokePattern: 'solid',
   activeExtrudedPolyhedron: null,
 
@@ -279,6 +282,7 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
   setStroke: (updates) => set((state) => ({ stroke: { ...state.stroke, ...updates } })),
   setFill: (updates) => set((state) => ({ fill: { ...state.fill, ...updates } })),
   setAutoShape: (enabled) => set({ autoShape: enabled }),
+  setLive3DSplit: (enabled) => set({ isLive3DSplit: enabled }),
   setStrokePattern: (pattern) => {
     let dashArray: number[] | undefined = undefined;
     if (pattern === 'dashed') dashArray = [8, 6];
@@ -746,6 +750,12 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
         params: { width: box.width, height: box.height },
       };
     } else if (recognition.type === 'triangle') {
+      const simplified = douglasPeucker(stroke.rawPoints || [], 18);
+      const triVerts = simplified.length >= 3 ? simplified.slice(0, 3) : [
+        { x: box.centerX, y: box.minY },
+        { x: box.maxX, y: box.maxY },
+        { x: box.minX, y: box.maxY },
+      ];
       converted = {
         id: newId,
         name: `Tam giác ABC`,
@@ -753,32 +763,58 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
         visible: true,
         locked: false,
         zIndex: stroke.zIndex,
-        type: 'bezier_path',
-        stroke: { ...strokeProps, color: strokeProps.color || '#f59e0b', width: strokeProps.width || 2.5 },
-        fill: { color: strokeProps.color || '#d97706', opacity: 0.15, enabled: true },
-        transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
-        isClosed: true,
-        nodes: [
-          { id: 'n1', x: box.centerX, y: box.minY, handleIn: { x: 0, y: 0 }, handleOut: { x: 0, y: 0 }, type: 'corner' },
-          { id: 'n2', x: box.maxX, y: box.maxY, handleIn: { x: 0, y: 0 }, handleOut: { x: 0, y: 0 }, type: 'corner' },
-          { id: 'n3', x: box.minX, y: box.maxY, handleIn: { x: 0, y: 0 }, handleOut: { x: 0, y: 0 }, type: 'corner' },
-        ],
+        type: 'shape',
+        shapeType: 'polygon',
+        stroke: { ...strokeProps, color: strokeProps.color || '#0284c7', width: strokeProps.width || 2.5 },
+        fill: { color: strokeProps.color || '#0284c7', opacity: 0.1, enabled: true },
+        transform: { x: triVerts[0].x, y: triVerts[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
+        params: { vertices: triVerts, sides: 3, vertexLabels: ['A', 'B', 'C'] },
       };
     } else {
-      // Segment
+      // Straight Segment: weld endpoints onto nearby existing vertices within 28px!
       const pts = stroke.rawPoints || [{ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY }];
+      let p1 = { x: pts[0]?.x ?? box.minX, y: pts[0]?.y ?? box.minY };
+      let p2 = { x: pts[pts.length - 1]?.x ?? box.maxX, y: pts[pts.length - 1]?.y ?? box.maxY };
+
+      const candidates: Vector2D[] = [];
+      Object.values(document.objects).forEach((o) => {
+        if (o.id === strokeId) return;
+        if (o.type === 'shape' && o.shapeType === 'line') {
+          candidates.push({ x: o.transform.x, y: o.transform.y });
+          candidates.push({ x: o.params.x2 ?? o.transform.x, y: o.params.y2 ?? o.transform.y });
+        } else if (o.type === 'shape' && o.params.vertices) {
+          candidates.push(...o.params.vertices);
+        }
+      });
+
+      const snapToCorner = (pt: Vector2D) => {
+        let best = pt;
+        let minD = 28;
+        candidates.forEach((c) => {
+          const d = Math.hypot(c.x - pt.x, c.y - pt.y);
+          if (d < minD) {
+            minD = d;
+            best = c;
+          }
+        });
+        return best;
+      };
+      p1 = snapToCorner(p1);
+      p2 = snapToCorner(p2);
+
       converted = {
         id: newId,
-        name: `Đoạn thẳng AB`,
+        name: `Đoạn thẳng`,
         layerId: stroke.layerId,
         visible: true,
         locked: false,
         zIndex: stroke.zIndex,
         type: 'shape',
         shapeType: 'line',
-        stroke: { ...strokeProps, color: strokeProps.color || '#6366f1', width: strokeProps.width || 2.5 },
-        transform: { x: pts[0]?.x ?? box.minX, y: pts[0]?.y ?? box.minY, scaleX: 1, scaleY: 1, rotation: 0 },
-        params: { x2: pts[pts.length - 1]?.x ?? box.maxX, y2: pts[pts.length - 1]?.y ?? box.maxY },
+        strokePattern: stroke.strokePattern,
+        stroke: { ...strokeProps, color: strokeProps.color || '#38bdf8', width: strokeProps.width || 2.5 },
+        transform: { x: p1.x, y: p1.y, scaleX: 1, scaleY: 1, rotation: 0 },
+        params: { x2: p2.x, y2: p2.y, dashed: stroke.strokePattern === 'dashed' || (strokeProps.dashArray && strokeProps.dashArray.length > 0) },
       };
     }
 
@@ -791,7 +827,6 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
       const newDoc = {
         ...state.document,
         objects,
-        selectedIds: [newId],
       };
       const nextBoards = state.boards.map((b) =>
         b.id === state.activeBoardId ? { ...b, document: newDoc } : b

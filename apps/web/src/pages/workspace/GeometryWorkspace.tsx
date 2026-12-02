@@ -116,6 +116,8 @@ import {
   ChevronDown,
   Target,
   ArrowDownToLine,
+  Eye,
+  Sliders,
 } from 'lucide-react';
 
 export interface GeometryWorkspaceProps {
@@ -220,7 +222,7 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
   // Toggles
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(true);
-  const [showSidebar, setShowSidebar] = useState(true);
+  const [showSidebar, setShowSidebar] = useState(false);
 
   // Freehand drawing strokes
   const [strokes, setStrokes] = useState<FreehandStroke[]>([]);
@@ -232,22 +234,23 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [isAuxPointModalOpen, setIsAuxPointModalOpen] = useState(false);
   const [isAuxMenuOpen, setIsAuxMenuOpen] = useState(false);
+  const [isViewMenuOpen, setIsViewMenuOpen] = useState(false);
   const auxMenuRef = useRef<HTMLDivElement>(null);
+  const viewMenuRef = useRef<HTMLDivElement>(null);
 
-  // Close aux menu on outside click
+  // Close menus on outside click
   React.useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (auxMenuRef.current && !auxMenuRef.current.contains(e.target as Node)) {
         setIsAuxMenuOpen(false);
       }
+      if (viewMenuRef.current && !viewMenuRef.current.contains(e.target as Node)) {
+        setIsViewMenuOpen(false);
+      }
     };
-    if (isAuxMenuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [isAuxMenuOpen]);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   // 3D Slicing, Cross-Section & Dissection Studio state
   const [isSlicingStudioOpen, setIsSlicingStudioOpen] = useState(false);
@@ -1072,14 +1075,14 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
         />
       )}
 
-      {/* 2. Secondary Sub-Toolbar for 3D Studio (Compact 40px) */}
-      <div className="h-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between text-xs relative z-20 shrink-0 transition-colors shadow-xs">
-        {/* Left: Model Preset Selector & Mode Pills */}
-        <div className="flex items-center space-x-2 shrink-0">
+      {/* 2. Secondary Sub-Toolbar for 3D Studio (Sleek 42px, Zero Horizontal Overflow) */}
+      <div className="h-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between gap-2 text-xs relative z-20 shrink-0 transition-colors">
+        {/* Left: Model Selector & Quick Morph Pills */}
+        <div className="flex items-center gap-2 min-w-0">
           <select
             onChange={(e) => handleLoadPreset(e.target.value)}
             value={selectedPresetKey}
-            className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-medium rounded-md px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-primary-500"
+            className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-medium rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-primary-500 max-w-[205px] truncate"
           >
             {selectedPresetKey === 'custom' && (
               <option value="custom">✨ {currentPolyhedron.label || 'Mô hình 3D từ nét vẽ'}</option>
@@ -1094,134 +1097,147 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
             <option value="truncated_pyramid">Hình chóp cụt ABCD.A'B'C'D'</option>
           </select>
 
-          {/* Quick Shape Morph Pills */}
-          <div className="hidden sm:flex items-center space-x-1">
+          <div className="hidden 2xl:flex items-center gap-1 shrink-0">
             <button
               onClick={() => handleLoadPreset('prism')}
-              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors ${
+              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 selectedPresetKey === 'prism' || currentPolyhedron.label.includes('lăng trụ')
                   ? 'bg-primary-600 text-white shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
-              title="Chuyển sang Lăng Trụ Đứng Tam Giác ABC.A'B'C'"
+              title="Lăng trụ đứng tam giác ABC.A'B'C'"
             >
-              📐 Lăng Trụ
+              Lăng Trụ
             </button>
             <button
               onClick={() => handleLoadPreset('pyramid')}
-              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors ${
+              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 selectedPresetKey === 'pyramid' || currentPolyhedron.label.includes('chóp S.')
                   ? 'bg-amber-600 text-white shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
-              title="Chuyển sang Hình Chóp S.ABCD"
+              title="Hình chóp S.ABCD"
             >
-              🔺 Hình Chóp
+              Hình Chóp
             </button>
             <button
               onClick={() => handleLoadPreset('plane_projected_line')}
-              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors ${
+              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 selectedPresetKey === 'plane_projected_line' || currentPolyhedron.label.includes('(P)')
                   ? 'bg-sky-600 text-white shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
-              title="Chuyển sang Mặt Phẳng (P) & Đường Xiên a"
+              title="Mặt phẳng (P) & Đường xiên a"
             >
-              🔲 Mặt Phẳng (P)
-            </button>
-          </div>
-
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-
-          {/* Studio Deconstruction Modes (Solid, Explode, Unfold) */}
-          <div className="flex items-center space-x-0.5 bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
-            <button
-              onClick={() => {
-                stopUnfoldAnimation();
-                setDeconstructionMode('solid');
-                setUnfoldFactor(0);
-                setExplodeFactor(0);
-              }}
-              className={`px-2.5 py-1 rounded-md font-medium flex items-center space-x-1 transition-all ${
-                deconstructionMode === 'solid'
-                  ? 'bg-primary-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Box className="w-3.5 h-3.5" />
-              <span>Khối 3D</span>
-            </button>
-
-            <button
-              onClick={() => {
-                stopUnfoldAnimation();
-                setDeconstructionMode('explode');
-                setUnfoldFactor(0);
-                if (explodeFactor === 0) setExplodeFactor(0.4);
-              }}
-              className={`px-2.5 py-1 rounded-md font-medium flex items-center space-x-1 transition-all ${
-                deconstructionMode === 'explode'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Split className="w-3.5 h-3.5" />
-              <span>Tách Mặt</span>
-            </button>
-
-            <button
-              onClick={() => {
-                stopUnfoldAnimation();
-                setDeconstructionMode('unfold');
-                setExplodeFactor(0);
-                if (unfoldFactor === 0) setUnfoldFactor(0.6);
-              }}
-              className={`px-2.5 py-1 rounded-md font-medium flex items-center space-x-1 transition-all ${
-                deconstructionMode === 'unfold'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Trải Hình</span>
-            </button>
-
-            {/* Button: Tô Màu Mặt Phẳng */}
-            <button
-              onClick={() => setIsColorPaletteOpen((v) => !v)}
-              className={`px-2.5 py-1 rounded-md font-medium flex items-center space-x-1 transition-all ${
-                isColorPaletteOpen || selectedType === 'face'
-                  ? 'bg-amber-500 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-              title="Tô màu phân biệt các mặt phẳng để giải bài toán hình không gian"
-            >
-              <Palette className="w-3.5 h-3.5" />
-              <span>Tô Màu Mặt</span>
+              Mặt Phẳng
             </button>
           </div>
         </div>
 
-        {/* Right: Quick Actions & Camera Presets */}
-        <div className="flex items-center space-x-1.5 shrink-0">
-          {/* Consolidated Auxiliary Constructions Dropdown */}
+        {/* Center: Studio Deconstruction Modes (Solid, Explode, Unfold, Color) */}
+        <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800 shrink-0">
+          <button
+            onClick={() => {
+              stopUnfoldAnimation();
+              setDeconstructionMode('solid');
+              setUnfoldFactor(0);
+              setExplodeFactor(0);
+            }}
+            className={`px-2 py-1 rounded-md font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+              deconstructionMode === 'solid'
+                ? 'bg-primary-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Box className="w-3.5 h-3.5 shrink-0" />
+            <span>Khối 3D</span>
+          </button>
+
+          <button
+            onClick={() => {
+              stopUnfoldAnimation();
+              setDeconstructionMode('explode');
+              setUnfoldFactor(0);
+              if (explodeFactor === 0) setExplodeFactor(0.4);
+            }}
+            className={`px-2 py-1 rounded-md font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+              deconstructionMode === 'explode'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Split className="w-3.5 h-3.5 shrink-0" />
+            <span>Tách Mặt</span>
+          </button>
+
+          <button
+            onClick={() => {
+              stopUnfoldAnimation();
+              setDeconstructionMode('unfold');
+              setExplodeFactor(0);
+              if (unfoldFactor === 0) setUnfoldFactor(0.6);
+            }}
+            className={`px-2 py-1 rounded-md font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+              deconstructionMode === 'unfold'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span>Trải Hình</span>
+          </button>
+
+          <button
+            onClick={() => setIsColorPaletteOpen((v) => !v)}
+            className={`px-2 py-1 rounded-md font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+              isColorPaletteOpen || selectedType === 'face'
+                ? 'bg-amber-500 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+            title="Tô màu phân biệt các mặt phẳng"
+          >
+            <Palette className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Tô Màu</span>
+          </button>
+        </div>
+
+        {/* Right: Slicing, Auxiliary Tools, View Options & Inspector Toggle */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Slicing & Dissection Studio Button */}
+          <button
+            onClick={() => {
+              setIsSlicingStudioOpen((prev) => !prev);
+              if (!isCuttingActive) setIsCuttingActive(true);
+            }}
+            className={`px-2.5 py-1 rounded-lg font-semibold text-[11px] border flex items-center gap-1.5 transition-all whitespace-nowrap ${
+              isSlicingStudioOpen || isCuttingActive
+                ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
+                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100'
+            }`}
+            title="Mở Studio Cắt Mặt Phẳng (α) & Xẻ Đôi Khối 3D"
+          >
+            <Scissors className="w-3.5 h-3.5 shrink-0" />
+            <span>Cắt Khối</span>
+          </button>
+
+          {/* Consolidated Auxiliary & Textbook Library Dropdown */}
           <div className="relative shrink-0" ref={auxMenuRef}>
             <button
               onClick={() => setIsAuxMenuOpen((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg font-semibold text-xs border flex items-center space-x-1.5 transition-all shadow-xs ${
+              className={`px-2.5 py-1 rounded-lg font-semibold text-[11px] border flex items-center gap-1 transition-all whitespace-nowrap ${
                 isAuxMenuOpen
                   ? 'bg-primary-600 text-white border-primary-700 shadow-sm'
                   : 'bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300 border-primary-200 dark:border-primary-800 hover:bg-primary-100'
               }`}
-              title="Dựng thêm các yếu tố phụ 3D: nối đoạn thẳng, thêm điểm, đường cao, đường chéo"
+              title="Dựng yếu tố phụ & Bài toán SGK"
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              <span>Dựng Yếu Tố Phụ</span>
-              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isAuxMenuOpen ? 'rotate-180' : ''}`} />
+              <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Dựng Hình</span>
+              <ChevronDown className={`w-3 h-3 transition-transform ${isAuxMenuOpen ? 'rotate-180' : ''}`} />
             </button>
 
             {isAuxMenuOpen && (
-              <div className="absolute right-0 top-10 z-50 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-1.5 space-y-1 text-xs animate-in fade-in slide-in-from-top-1">
+              <div className="absolute right-0 top-9 z-50 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-1.5 space-y-1 text-xs animate-in fade-in slide-in-from-top-1">
                 <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">
                   Dựng Đoạn & Điểm Tùy Biến
                 </div>
@@ -1230,7 +1246,7 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
                     setIsAuxMenuOpen(false);
                     setIsConnectModalOpen(true);
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 hover:text-primary-600 font-medium flex items-center space-x-2 transition-colors"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 font-medium flex items-center gap-2"
                 >
                   <Share2 className="w-3.5 h-3.5 text-blue-500" />
                   <span>+ Nối Đoạn Thẳng 3D</span>
@@ -1240,143 +1256,145 @@ export const GeometryWorkspace: React.FC<GeometryWorkspaceProps> = ({
                     setIsAuxMenuOpen(false);
                     setIsAuxPointModalOpen(true);
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 hover:text-primary-600 font-medium flex items-center space-x-2 transition-colors"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 font-medium flex items-center gap-2"
                 >
                   <PlusCircle className="w-3.5 h-3.5 text-amber-500" />
-                  <span>+ Thêm Điểm Phụ (Trung điểm...)</span>
+                  <span>+ Thêm Điểm Phụ</span>
                 </button>
 
                 <div className="border-t border-slate-100 dark:border-slate-800 my-1" />
-
                 <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1">
-                  Dựng Nhanh Chuẩn SGK
+                  Dựng Nhanh & Bài Toán SGK
                 </div>
                 <button
                   onClick={() => {
                     setIsAuxMenuOpen(false);
                     handleAddMidpointSA();
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 hover:text-primary-600 font-medium flex items-center justify-between transition-colors"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 font-medium flex items-center justify-between"
                 >
-                  <span>📍 Trung điểm M (cạnh SA)</span>
-                  <span className="text-[10px] font-mono text-slate-400">SA / 2</span>
+                  <span>Trung điểm M (SA)</span>
+                  <span className="text-[10px] font-mono text-slate-400">SA/2</span>
                 </button>
                 <button
                   onClick={() => {
                     setIsAuxMenuOpen(false);
                     handleAddDiagonals();
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 hover:text-primary-600 font-medium flex items-center justify-between transition-colors"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 font-medium flex items-center justify-between"
                 >
-                  <span>✖ Hai đường chéo đáy (AC, BD)</span>
-                  <span className="text-[10px] font-mono text-slate-400">Đáy</span>
+                  <span>Hai đường chéo đáy</span>
+                  <span className="text-[10px] font-mono text-slate-400">AC, BD</span>
                 </button>
                 <button
                   onClick={() => {
                     setIsAuxMenuOpen(false);
                     handleAddAltitudeSO();
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 hover:text-primary-600 font-medium flex items-center justify-between transition-colors"
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/40 font-medium flex items-center justify-between"
                 >
-                  <span>⊥ Đường cao SO</span>
-                  <span className="text-[10px] font-mono text-slate-400">SO ⊥ đáy</span>
+                  <span>Đường cao SO</span>
+                  <span className="text-[10px] font-mono text-slate-400">SO⊥đáy</span>
+                </button>
+                <div className="border-t border-slate-100 dark:border-slate-800 my-1" />
+                <button
+                  onClick={() => {
+                    setIsAuxMenuOpen(false);
+                    setIsTextbookModalOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-semibold flex items-center gap-2"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Thư viện Bài Toán Thiết Diện SGK</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setIsAuxMenuOpen(false);
+                    handleRunScenarioA();
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 font-semibold flex items-center gap-2"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Chạy Trình Diễn Scenario A</span>
                 </button>
               </div>
             )}
           </div>
 
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
+          {/* Consolidated View & Camera Options Popover */}
+          <div className="relative shrink-0" ref={viewMenuRef}>
+            <button
+              onClick={() => setIsViewMenuOpen((v) => !v)}
+              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-medium flex items-center gap-1 whitespace-nowrap"
+              title="Góc nhìn Camera, Lưới, Trục tọa độ, Nét khuất"
+            >
+              <Eye className="w-3.5 h-3.5 text-sky-500" />
+              <span className="hidden md:inline">Góc Nhìn</span>
+              <ChevronDown className="w-3 h-3 opacity-60" />
+            </button>
 
-          {/* Auto Hidden Edges Toggle */}
+            {isViewMenuOpen && (
+              <div className="absolute right-0 top-9 z-50 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-2 space-y-2 text-xs">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Góc nhìn Camera</label>
+                  <select
+                    value={cameraPreset || 'standard'}
+                    onChange={(e) => setCameraPreset(e.target.value as CameraPreset)}
+                    className="w-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs"
+                  >
+                    <option value="standard">Chuẩn SGK</option>
+                    <option value="isometric">Isometric</option>
+                    <option value="front">Chính diện</option>
+                    <option value="top">Từ trên xuống</option>
+                    <option value="left">Bên trái</option>
+                    <option value="right">Bên phải</option>
+                  </select>
+                </div>
+                <div className="border-t border-slate-100 dark:border-slate-800 pt-1.5 space-y-1">
+                  <button
+                    onClick={() => setAutoHiddenEdges(!autoHiddenEdges)}
+                    className="w-full flex items-center justify-between px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <span>Nét khuất thông minh</span>
+                    <span className={`text-[10px] font-bold ${autoHiddenEdges ? 'text-emerald-500' : 'text-slate-400'}`}>
+                      {autoHiddenEdges ? 'BẬT' : 'TẮT'}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => setShowGrid((v) => !v)}
+                    className="w-full flex items-center justify-between px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <span>Lưới mặt đáy</span>
+                    <span className={`text-[10px] font-bold ${showGrid ? 'text-emerald-500' : 'text-slate-400'}`}>
+                      {showGrid ? 'BẬT' : 'TẮT'}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => setShowAxes((v) => !v)}
+                    className="w-full flex items-center justify-between px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <span>Hệ trục Oxyz</span>
+                    <span className={`text-[10px] font-bold ${showAxes ? 'text-emerald-500' : 'text-slate-400'}`}>
+                      {showAxes ? 'BẬT' : 'TẮT'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right Inspector Toggle */}
           <button
-            onClick={() => setAutoHiddenEdges(!autoHiddenEdges)}
-            className={`px-2 py-1 rounded-md font-medium text-[11px] border transition-colors ${
-              autoHiddenEdges
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
+            onClick={() => setShowSidebar((v) => !v)}
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+              showSidebar
+                ? 'bg-slate-800 dark:bg-slate-700 text-white border-slate-700'
+                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
             }`}
-            title="Bật/Tắt tính toán nét khuất thông minh"
+            title="Bật / Tắt bảng Thuộc Tính Toán Học"
           >
-            Nét khuất: {autoHiddenEdges ? 'Bật' : 'Tắt'}
-          </button>
-
-          {/* Slicing & Dissection Studio Button */}
-          <button
-            onClick={() => {
-              setIsSlicingStudioOpen((prev) => !prev);
-              if (!isCuttingActive) setIsCuttingActive(true);
-            }}
-            className={`px-2.5 py-1 rounded-md font-semibold text-[11px] border flex items-center space-x-1.5 transition-all shadow-xs ${
-              isSlicingStudioOpen || isCuttingActive
-                ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
-                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100'
-            }`}
-            title="Mở Studio Cắt Mặt Phẳng (α) & Xẻ Đôi Khối 3D"
-          >
-            <Scissors className="w-3.5 h-3.5 text-current" />
-            <span>Cắt & Xẻ Khối 3D</span>
-            <span className="text-[9px] px-1 py-0.2 bg-black/20 rounded font-mono">PRO</span>
-          </button>
-
-          {/* Textbook Slicing Problems Library 1-Click Button */}
-          <button
-            onClick={() => setIsTextbookModalOpen(true)}
-            className="px-2.5 py-1 rounded-md bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 font-semibold text-[11px] border border-indigo-300 dark:border-indigo-800 transition-colors flex items-center space-x-1 shadow-xs"
-            title="Mở thư viện bài toán thiết diện & tỉ số thể tích Simson chuẩn SGK"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
-            <span>📚 Bài Toán SGK</span>
-          </button>
-
-          {/* Scenario A Showcase Button */}
-          <button
-            onClick={handleRunScenarioA}
-            className="px-2.5 py-1 rounded-md bg-gradient-to-r from-amber-500 to-primary-600 hover:opacity-90 text-white font-semibold text-[11px] shadow-xs flex items-center space-x-1"
-            title="Tự động trình chiếu bài toán Scenario A hoàn chỉnh"
-          >
-            <Play className="w-3 h-3 fill-current" />
-            <span>Scenario A</span>
-          </button>
-
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-
-          {/* Camera Preset Dropdown */}
-          <select
-            value={cameraPreset || 'standard'}
-            onChange={(e) => setCameraPreset(e.target.value as CameraPreset)}
-            className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[11px] font-medium rounded-md px-1.5 py-1 focus:outline-none"
-            title="Góc nhìn Camera chuẩn"
-          >
-            <option value="standard">Chuẩn SGK</option>
-            <option value="front">Chính diện</option>
-            <option value="top">Từ trên</option>
-            <option value="left">Bên trái</option>
-            <option value="right">Bên phải</option>
-            <option value="isometric">Isometric</option>
-          </select>
-
-          {/* Grid & Axes Toggles */}
-          <button
-            onClick={() => setShowGrid((v) => !v)}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
-              showGrid
-                ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600'
-                : 'text-slate-500 border-transparent hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-            title="Bật / Tắt Lưới mặt đáy"
-          >
-            Lưới
-          </button>
-          <button
-            onClick={() => setShowAxes((v) => !v)}
-            className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
-              showAxes
-                ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600'
-                : 'text-slate-500 border-transparent hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-            title="Bật / Tắt Hệ trục toạ độ Oxyz"
-          >
-            Trục
+            <Sliders className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">Thuộc Tính</span>
           </button>
         </div>
       </div>
