@@ -21,10 +21,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '20'
           cache: 'npm'
@@ -46,7 +46,7 @@ jobs:
         run: npm run build --prefix apps/web
 
       - name: Upload web build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ch-edtech-web-dist
           path: apps/web/dist
@@ -73,10 +73,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Java 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -103,9 +103,7 @@ jobs:
           STORAGE_ENDPOINT: http://localhost:9000
           STORAGE_ACCESS_KEY: minio_ci_admin
           STORAGE_SECRET_KEY: minio_ci_secret_password
-        run: |
-          chmod +x mvnw
-          ./mvnw -B test
+        run: mvn -B test
 
   security-hygiene:
     name: Security & Secrets Hygiene Check
@@ -113,7 +111,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Ensure .env is not committed
         run: |
