@@ -1,0 +1,134 @@
+name: CH EdTech CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  geometry-core-and-web:
+    name: Geometry Core Tests & Web Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/web
+
+      - name: Compile @ch-edtech/geometry-core
+        run: ./apps/web/node_modules/.bin/tsc -p packages/geometry-core/tsconfig.json
+
+      - name: Run @ch-edtech/geometry-core unit tests
+        run: |
+          node --test packages/geometry-core/tests/geometry.test.mjs
+          node --test packages/geometry-core/tests/graph.test.mjs
+          node --test packages/geometry-core/tests/polyhedron.test.mjs
+
+      - name: Typecheck and build Vite web app
+        run: npm run build --prefix apps/web
+
+      - name: Upload web build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ch-edtech-web-dist
+          path: apps/web/dist
+          retention-days: 7
+
+  backend-api:
+    name: Spring Boot API Build & Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: ch_edtech_db
+          POSTGRES_USER: ch_edtech_admin
+          POSTGRES_PASSWORD: ch_edtech_ci_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ch_edtech_admin -d ch_edtech_db"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'maven'
+
+      - name: Initialize PostgreSQL pgvector extensions
+        env:
+          PGPASSWORD: ch_edtech_ci_test_password
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+          psql -h localhost -p 5432 -U ch_edtech_admin -d ch_edtech_db -f infrastructure/postgres/init.sql
+
+      - name: Run Spring Boot tests & package
+        working-directory: apps/api
+        env:
+          SPRING_PROFILES_ACTIVE: development
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/ch_edtech_db
+          POSTGRES_USER: ch_edtech_admin
+          POSTGRES_PASSWORD: ch_edtech_ci_test_password
+          JWT_SECRET: ch_edtech_ci_only_jwt_secret_key_for_automated_tests_2026_abc123
+          STORAGE_PROVIDER: minio
+          STORAGE_ENDPOINT: http://localhost:9000
+          STORAGE_ACCESS_KEY: minio_ci_admin
+          STORAGE_SECRET_KEY: minio_ci_secret_password
+        run: |
+          chmod +x mvnw
+          ./mvnw -B test
+
+  security-hygiene:
+    name: Security & Secrets Hygiene Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure .env is not committed
+        run: |
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "::error::.env file must never be tracked by git!"
+            exit 1
+          fi
+
+      - name: Scan frontend for unsafe HTML injection or secret env vars
+        run: |
+          if grep -rn "dangerouslySetInnerHTML" apps/web/src; then
+            echo "::error::Avoid dangerouslySetInnerHTML without sanitization"
+            exit 1
+          fi
+          if grep -rnE "VITE_.*(SECRET|PASSWORD|PRIVATE_KEY)" apps/web/src; then
+            echo "::error::Potential secret exposed with VITE_ prefix"
+            exit 1
+          fi
