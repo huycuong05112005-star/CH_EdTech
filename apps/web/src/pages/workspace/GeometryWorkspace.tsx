@@ -39,13 +39,21 @@ export function polyhedronToGeometryDocument(poly: Polyhedron): GeometryDocument
   });
 
   const segments: GeometrySegment[] = [];
+  const existingPairIndex = new Map<string, number>();
+  const makePairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const dashedEdgeKeys: Record<string, boolean> = (poly as any).dashedEdgeKeys || {};
+
   poly.edges.forEach((e) => {
+    const pKey = makePairKey(e.v1Id, e.v2Id);
     const isHidden =
-      (e as any).dashed !== undefined
+      dashedEdgeKeys[pKey] !== undefined
+        ? dashedEdgeKeys[pKey]
+        : (e as any).dashed !== undefined
         ? (e as any).dashed
         : (e.v1Id === 'A' && e.v2Id === 'D') ||
           (e.v1Id === 'D' && e.v2Id === 'A') ||
           (e.v1Id === 'S' && e.v2Id === 'D');
+    existingPairIndex.set(pKey, segments.length);
     segments.push({
       id: e.id,
       label: `${e.v1Id}${e.v2Id}`,
@@ -55,6 +63,30 @@ export function polyhedronToGeometryDocument(poly: Polyhedron): GeometryDocument
       dashed: isHidden,
       thickness: 2,
     });
+  });
+
+  // Preserve ALL user-drawn inner lines, diagonals, altitudes, cross-sections & piercing lines
+  const customLines: { u: string; v: string; dashed?: boolean; color?: string }[] =
+    (poly as any).customLines || [];
+  customLines.forEach((cl, idx) => {
+    if (!poly.vertices.has(cl.u) || !poly.vertices.has(cl.v) || cl.u === cl.v) return;
+    const pKey = makePairKey(cl.u, cl.v);
+    const existingIdx = existingPairIndex.get(pKey);
+    if (existingIdx !== undefined) {
+      if (cl.dashed !== undefined) segments[existingIdx].dashed = Boolean(cl.dashed);
+      if (cl.color) segments[existingIdx].color = cl.color;
+    } else {
+      existingPairIndex.set(pKey, segments.length);
+      segments.push({
+        id: `custom_seg_${idx}_${pKey}`,
+        label: `${cl.u}${cl.v}`,
+        startPointId: cl.u,
+        endPointId: cl.v,
+        color: cl.color || (cl.dashed ? '#94a3b8' : '#f59e0b'),
+        dashed: Boolean(cl.dashed),
+        thickness: 2.5,
+      });
+    }
   });
 
   const polygons: GeometryPolygon[] = [];

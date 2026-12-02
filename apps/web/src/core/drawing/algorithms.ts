@@ -342,12 +342,12 @@ export function recognizeSketch(strokePoints: PathPoint[]): SketchRecognitionRes
     }
   }
 
-  // 1. Check Straight Line Segment (handles slight human mouse bow/hook)
+  // 1. Check Straight Line Segment (avoids flattening intentional shallow V-bends)
   if (
     !isClosed &&
     directDist > 18 &&
-    directDist / Math.max(1, totalLength) > 0.78 &&
-    maxChordDev < Math.max(15, directDist * 0.115)
+    directDist / Math.max(1, totalLength) > 0.84 &&
+    maxChordDev < Math.max(11, directDist * 0.08)
   ) {
     return {
       recognized: true,
@@ -426,7 +426,7 @@ export function recognizeSketch(strokePoints: PathPoint[]): SketchRecognitionRes
       const l2 = Math.hypot(v2x, v2y);
       if (l1 > 1e-3 && l2 > 1e-3) {
         const cosA = (v1x * v2x + v1y * v2y) / (l1 * l2);
-        if (cosA > 0.94 && deduped.length > 3) continue;
+        if (cosA > 0.975 && deduped.length > 3) continue;
       }
       vertices.push(curr);
     }

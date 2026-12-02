@@ -536,8 +536,9 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
     for (const [idx, nbs] of degMap.entries()) {
       if (nbs.length !== 1) continue;
       const onlyNb = nbs[0];
+      const onlyEdgeLen = distance(clusters[idx], clusters[onlyNb]);
       let bestTarget = -1;
-      let bestDist = gapCloseRadius;
+      let bestDist = Math.min(gapCloseRadius, Math.max(14, onlyEdgeLen * 0.35));
 
       for (let j = 0; j < clusters.length; j++) {
         if (j === idx || j === onlyNb || !degMap.has(j)) continue;
@@ -600,7 +601,7 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
       const cosA = (d1x * d2x + d1y * d2y) / (l1 * l2);
       const chordProj = projectPointToSegment(pm, pu, pw);
       const chordLen = distance(pu, pw);
-      if (cosA < -0.92 && chordProj.dist < Math.max(16, chordLen * 0.085)) {
+      if (cosA < -0.975 && chordProj.dist < Math.max(10, chordLen * 0.045)) {
         graphEdges = dedupeEdges([
           ...graphEdges.filter((e) => e !== inc[0] && e !== inc[1]),
           {
@@ -685,14 +686,16 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
     strokeColor: e.strokeColor,
   }));
 
-  // Anchor any degree-1 interior / midpoint vertex onto a supporting segment
+  // Anchor any interior / on-edge vertex (degree 1 or crossing chords like M on SA) onto a supporting segment
   clusters.forEach((c, idx) => {
-    if ((adj.get(idx)?.length || 0) !== 1) return;
+    const nbs = adj.get(idx) || [];
+    if (nbs.length === 0) return;
     let bestEdge: { p1Id: string; p2Id: string; t: number; dist: number } | null = null;
     for (const e of graphEdges) {
       if (e.u === idx || e.v === idx) continue;
+      if (nbs.includes(e.u) || nbs.includes(e.v)) continue;
       const proj = projectPointToSegment(c, clusters[e.u], clusters[e.v]);
-      if (proj.t > 0.08 && proj.t < 0.92 && proj.dist < 18) {
+      if (proj.t > 0.07 && proj.t < 0.93 && proj.dist < 15) {
         if (!bestEdge || proj.dist < bestEdge.dist) {
           bestEdge = { p1Id: rawVertices[e.u].id, p2Id: rawVertices[e.v].id, t: proj.t, dist: proj.dist };
         }
@@ -1007,36 +1010,38 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
   // =========================================================================
   // CLASSIFICATION 3: PYRAMID (S.ABC, S.ABCD, CONE) vs 2D EXTRUDED PROFILE
   // =========================================================================
-  // Single prominent apex at top (highest Y vertex significantly above base cluster)
-  const sortedByY = [...rawVertices].sort((a, b) => a.y - b.y);
+  // Single prominent apex at top among structural (non-edge-anchored) corners
+  const structuralVerts = rawVertices.filter((v) => !v.anchorEdge);
+  const sortedByY = [...structuralVerts].sort((a, b) => a.y - b.y);
   const highest = sortedByY[0];
   const secondHighest = sortedByY[1];
 
   const hasClearSingleApex =
-    rawVertices.length >= 4 &&
+    structuralVerts.length >= 4 &&
+    Boolean(highest && secondHighest) &&
     highest.y < boundingBox.minY + boundingBox.height * 0.25 &&
     secondHighest.y - highest.y > Math.max(30, boundingBox.height * 0.22);
 
-  if (hasClearSingleApex) {
+  if (hasClearSingleApex && highest) {
     highest.isApex = true;
     highest.label = 'S';
     const others = rawVertices.filter((v) => v.id !== highest.id);
+    const baseOuterPool = others.filter((v) => !v.anchorEdge);
 
-    // Separate convex outer perimeter vertices from interior auxiliary vertices (O, H, M)
-    const hull = convexHull2D(others);
+    // Separate outer base perimeter vertices from interior / lateral auxiliary points (O, H, M, N)
+    const hull = convexHull2D(baseOuterPool.length >= 3 ? baseOuterPool : others);
     const hullIds = new Set(hull.map((h) => h.id));
-    // Also keep any vertex connected directly to Apex S that isn't interior centroid O
+    // Also keep any structural vertex connected directly to Apex S that isn't interior center O
     const apexIdx = rawVertices.findIndex((v) => v.id === highest.id);
     const apexNeighborIds = new Set((adj.get(apexIdx) || []).map((i) => rawVertices[i].id));
 
-    const baseCandidates = others.filter((v) => {
+    const baseCandidates = baseOuterPool.filter((v) => {
       if (hullIds.has(v.id)) return true;
-      // Only include non-hull corner if not degree>=4 interior center and not marked auxiliary
-      if (!v.isAuxiliary && apexNeighborIds.has(v.id) && others.length <= 5) return true;
+      if (!v.isAuxiliary && apexNeighborIds.has(v.id) && baseOuterPool.length <= 5) return true;
       return false;
     });
 
-    const sortedBase = sortCCW(baseCandidates.length >= 3 ? baseCandidates : others);
+    const sortedBase = sortCCW(baseCandidates.length >= 3 ? baseCandidates : baseOuterPool);
     const baseIds = new Set(sortedBase.map((v) => v.id));
     const auxVerts = others.filter((v) => !baseIds.has(v.id));
 
@@ -1102,6 +1107,53 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
     };
   }
 
+  // Check if planar 2D irregular polygon WITH interior lines/diagonals/altitudes (no 3D pillars/apex)
+  if (faceCycles.length >= 1 && !isSingleClosedLoop) {
+    const outerCand = rawVertices.filter((v) => !v.anchorEdge);
+    const hull = convexHull2D(outerCand.length >= 3 ? outerCand : rawVertices);
+    const hullIds = new Set(hull.map((h) => h.id));
+    const hasBoundaryLink = (a: SketchVertex2D, b: SketchVertex2D) => {
+      if (segments.some((s) => (s.p1Id === a.id && s.p2Id === b.id) || (s.p1Id === b.id && s.p2Id === a.id))) {
+        return true;
+      }
+      // Also accept two collinear segments meeting at an intermediate point M along edge a-b
+      return rawVertices.some((m) => {
+        if (m.id === a.id || m.id === b.id) return false;
+        const proj = projectPointToSegment(m, a, b);
+        if (proj.t <= 0.05 || proj.t >= 0.95 || proj.dist > 16) return false;
+        const toA = segments.some((s) => (s.p1Id === a.id && s.p2Id === m.id) || (s.p1Id === m.id && s.p2Id === a.id));
+        const toB = segments.some((s) => (s.p1Id === b.id && s.p2Id === m.id) || (s.p1Id === m.id && s.p2Id === b.id));
+        return toA && toB;
+      });
+    };
+
+    const allEdgesOnOrInsideHull = rawVertices.every((v) => hullIds.has(v.id) || v.isAuxiliary || v.anchorEdge || (adj.get(rawVertices.indexOf(v))?.length || 0) >= 2);
+    const hasHullBoundary = hull.length >= 3 && hull.every((hv, hi) => hasBoundaryLink(hv, hull[(hi + 1) % hull.length]));
+
+    if (hasHullBoundary && allEdgesOnOrInsideHull) {
+      const auxVerts = rawVertices.filter((v) => !hullIds.has(v.id));
+      hull.forEach((v, i) => { v.label = getLabelForIdx(i); });
+      auxVerts.forEach((v, i) => {
+        v.isAuxiliary = true;
+        v.label = i === 0 ? 'H' : i === 1 ? 'M' : `N${i}`;
+      });
+      return {
+        vertices: [...hull, ...auxVerts],
+        segments,
+        apexVertex: null,
+        baseVertices: hull,
+        auxiliaryVertices: auxVerts,
+        boundingBox,
+        isPlane: false,
+        isPrism: true,
+        isSingleProfile: true,
+        computedHeight: 3.4,
+        shapeName: `Khối ${hull.map((v) => v.label).join('')} (${segments.length} nét)`,
+        faceCycles,
+      };
+    }
+  }
+
   // General Custom 3D Wireframe / Composite Multi-Cycle Drawing
   const sortedVerts = sortCCW(rawVertices);
   sortedVerts.forEach((v, i) => {
@@ -1120,6 +1172,42 @@ export function extractSketchGeometry(objects: AnyDrawingObject[]): ExtractedSke
     shapeName: `Khối Đa Diện (${sortedVerts.length} đỉnh, ${segments.length} cạnh)`,
     faceCycles,
   };
+}
+
+/**
+ * Attach every user-drawn segment to the reconstructed Polyhedron:
+ * - Outer face edges keep their user-drawn dashed/solid flag via `dashedEdgeKeys`.
+ * - Every inner edge (diagonals, altitudes, medians, cross-sections, chords) is added to `customLines`.
+ */
+function attachAllUserEdges(solid: Polyhedron, segments: SketchSegment2D[]) {
+  const mkKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const solidEdgeKeys = new Set<string>();
+  solid.edges.forEach((e) => {
+    solidEdgeKeys.add(mkKey(e.v1Id, e.v2Id));
+  });
+
+  const dashedEdgeKeys: Record<string, boolean> = {};
+  const extraLines: { u: string; v: string; dashed: boolean; color?: string }[] = [];
+
+  segments.forEach((s) => {
+    if (!solid.vertices.has(s.p1Id) || !solid.vertices.has(s.p2Id) || s.p1Id === s.p2Id) return;
+    const key = mkKey(s.p1Id, s.p2Id);
+    if (solidEdgeKeys.has(key)) {
+      if (s.dashed) dashedEdgeKeys[key] = true;
+    } else {
+      extraLines.push({
+        u: s.p1Id,
+        v: s.p2Id,
+        dashed: Boolean(s.dashed),
+        color: s.strokeColor || (s.dashed ? '#94a3b8' : '#f59e0b'),
+      });
+    }
+  });
+
+  (solid as any).dashedEdgeKeys = dashedEdgeKeys;
+  if (extraLines.length > 0) {
+    (solid as any).customLines = extraLines;
+  }
 }
 
 /**
@@ -1243,10 +1331,6 @@ export function buildCustomSolidFromVertices(
     const hasExplicitTop = Boolean(topBaseVertices && topBaseVertices.length === baseVertices.length && !geom.isSingleProfile);
     const slantX = geom.prismSlantX || 0;
 
-    // For frustums, compute each top vertex offset accurately relative to top centroid
-    const topCenterX = hasExplicitTop
-      ? topBaseVertices!.reduce((s, v) => s + v.x, 0) / topBaseVertices!.length
-      : baseCenterX;
     const topCenterY = hasExplicitTop
       ? topBaseVertices!.reduce((s, v) => s + v.y, 0) / topBaseVertices!.length
       : baseCenterY;
@@ -1258,7 +1342,9 @@ export function buildCustomSolidFromVertices(
       solid.addVertex(v.id, v.label, p.x, p.y, p.z);
     });
 
-    // 2. Add Top Base Vertices at y = height (preserving exact top taper for Truncated Pyramids!)
+    const avgTopY2D = topCenterY;
+
+    // 2. Add Top Base Vertices (preserves EXACT drawn top silhouette & tilt, never swaps for congruent copy)
     const topIds: string[] = [];
     baseVertices.forEach((bv, idx) => {
       const tv = hasExplicitTop ? topBaseVertices![idx] : null;
@@ -1267,17 +1353,19 @@ export function buildCustomSolidFromVertices(
 
       let tx: number;
       let tz: number;
-      if (hasExplicitTop && geom.isFrustum && tv) {
-        // Exact frustum top vertices scaled relative to top centroid + slantX
-        tx = ((tv.x - topCenterX) / maxSpan) * TARGET_SPAN + slantX;
+      let ty = height;
+      if (hasExplicitTop && tv) {
+        // Exact user-drawn top corner coordinates preserving both horizontal slant & asymmetric skew
+        tx = toBase3DX(tv.x);
         tz = ((tv.y - topCenterY) / maxSpan) * TARGET_SPAN * depthBoost;
+        // Preserve oblique/tilted roof slope when top corners sit at different Y elevations
+        ty = clamp(height + ((avgTopY2D - tv.y) / maxSpan) * 2.2, 1.2, 7.2);
       } else {
-        // Congruent top base shifted by drawn slantX
         tx = toBase3DX(bv.x) + slantX;
         tz = toBase3DZ(bv.y);
       }
 
-      const tp = new Vector3(tx, height, tz);
+      const tp = new Vector3(tx, ty, tz);
       posMap3D.set(tId, tp);
       solid.addVertex(tId, tLabel, tp.x, tp.y, tp.z);
       topIds.push(tId);
@@ -1302,7 +1390,7 @@ export function buildCustomSolidFromVertices(
       );
     }
 
-    // 5. Preserve Auxiliary vertices & user-drawn inner segments (e.g. diagonals, midpoints)
+    // 5. Preserve Auxiliary vertices & ALL user-drawn inner segments (diagonals, cross-sections, midpoints)
     auxiliaryVertices.forEach((aux) => {
       const auxY = aux.y < (boundingBox.minY + boundingBox.height * 0.45) ? height : 0;
       const p = resolveAuxiliaryPos(aux, auxY);
@@ -1310,12 +1398,28 @@ export function buildCustomSolidFromVertices(
       solid.addVertex(aux.id, aux.label, p.x, p.y, p.z);
     });
 
-    const userExtraLines = segments
-      .filter((s) => solid.vertices.has(s.p1Id) && solid.vertices.has(s.p2Id))
-      .filter((s) => !s.dashed || auxiliaryVertices.some((a) => a.id === s.p1Id || a.id === s.p2Id))
-      .map((s) => ({ u: s.p1Id, v: s.p2Id, dashed: s.dashed, color: s.strokeColor }));
-    if (userExtraLines.length > 0) {
-      (solid as any).customLines = userExtraLines;
+    attachAllUserEdges(solid, segments);
+
+    // If this was a flat 2D profile with internal lines (e.g. triangle + altitude/median), project internal lines on top face too
+    if (geom.isSingleProfile && auxiliaryVertices.length > 0 && (solid as any).customLines?.length > 0) {
+      const topAuxLines: { u: string; v: string; dashed: boolean; color?: string }[] = [];
+      auxiliaryVertices.forEach((aux) => {
+        const tp = posMap3D.get(aux.id);
+        if (tp) {
+          const topAuxId = `${aux.id}_top`;
+          solid.addVertex(topAuxId, `${aux.label}'`, tp.x, height, tp.z);
+        }
+      });
+      const mapToTopId = (id: string) => {
+        const bIdx = baseVertices.findIndex((b) => b.id === id);
+        if (bIdx >= 0) return topIds[bIdx];
+        if (auxiliaryVertices.some((a) => a.id === id)) return `${id}_top`;
+        return id;
+      };
+      (solid as any).customLines.forEach((cl: any) => {
+        topAuxLines.push({ u: mapToTopId(cl.u), v: mapToTopId(cl.v), dashed: cl.dashed, color: cl.color });
+      });
+      (solid as any).customLines = [...(solid as any).customLines, ...topAuxLines];
     }
 
     return solid;
@@ -1446,19 +1550,8 @@ export function buildCustomSolidFromVertices(
       );
     }
 
-    // 5. Preserve drawn dashed/auxiliary segments inside the pyramid (e.g. SA, SO, AC, BD, AM)
-    const extraSegments = segments
-      .filter((s) => solid.vertices.has(s.p1Id) && solid.vertices.has(s.p2Id))
-      .filter(
-        (s) =>
-          s.dashed ||
-          auxiliaryVertices.some((a) => a.id === s.p1Id || a.id === s.p2Id)
-      )
-      .map((s) => ({ u: s.p1Id, v: s.p2Id, dashed: s.dashed, color: s.strokeColor }));
-
-    if (extraSegments.length > 0) {
-      (solid as any).customLines = extraSegments;
-    }
+    // 5. Preserve EVERY user-drawn inner/dashed/auxiliary segment inside the pyramid (SA, SO, AC, BD, MN, AM...)
+    attachAllUserEdges(solid, segments);
 
     return solid;
   }
@@ -1493,13 +1586,8 @@ export function buildCustomSolidFromVertices(
     });
   }
 
-  // Always preserve every user-drawn solid and dashed edge
-  (solid as any).customLines = segments.map((s) => ({
-    u: s.p1Id,
-    v: s.p2Id,
-    dashed: s.dashed,
-    color: s.strokeColor || '#38bdf8',
-  }));
+  // Always preserve every user-drawn solid and dashed outer/inner edge
+  attachAllUserEdges(solid, segments);
 
   // If no faces could be extracted and shape was flat, extrude minimal thickness so it remains a tangible 3D object
   if (solid.faces.size === 0 && vertices.length >= 3 && zSpread < 0.2) {
