@@ -69,6 +69,8 @@ public class SecurityConfig {
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").hasAuthority("ROLE_ADMIN")
                 // Authentication Endpoints
                 .requestMatchers("/api/auth/**").permitAll()
+                // AI Mathematical Agent Assistant (Guest & Auth)
+                .requestMatchers("/api/ai/**").permitAll()
                 // Public Drawings for Guests
                 .requestMatchers(HttpMethod.GET, "/api/drawings/public").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/drawings/*").permitAll()

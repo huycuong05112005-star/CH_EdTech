@@ -1,4 +1,4 @@
-import { Vector3, EPSILON } from "./Vector3.ts";
+import { Vector3, EPSILON } from "./Vector3.js";
 
 /**
  * 3D Affine Point with label and mathematical operations.

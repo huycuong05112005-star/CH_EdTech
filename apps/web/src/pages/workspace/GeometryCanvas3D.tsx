@@ -1,12 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { Polyhedron, Point3D, Plane3D, Vector3 } from '@ch-edtech/geometry-core';
 import {
   GeometryDocument,
   GeometryPoint,
   WorkspaceTool,
   FreehandStroke,
 } from './types';
+import { Dot } from 'lucide-react';
+
+export type CameraPreset = 'standard' | 'front' | 'top' | 'left' | 'right' | 'isometric';
 
 interface GeometryCanvas3DProps {
   document: GeometryDocument;
@@ -15,11 +19,23 @@ interface GeometryCanvas3DProps {
   selectedElementId: string | null;
   onSelectElement: (id: string | null, type?: string) => void;
   onAddPoint: (point: GeometryPoint) => void;
-  onAddSegment: (p1Id: string, p2Id: string) => void;
+  onAddSegment: (p1Id: string, p2Id: string, dashedOverride?: boolean, colorOverride?: string) => void;
+  onAddPolygon?: (vertexIds: string[], label?: string, color?: string) => void;
   freehandStrokes: FreehandStroke[];
   onAddStroke: (stroke: FreehandStroke) => void;
   showGrid?: boolean;
   showAxes?: boolean;
+  cameraPreset?: CameraPreset | null;
+  autoHiddenEdges?: boolean;
+  polyhedron?: Polyhedron | null;
+  unfoldFactor?: number; // [0, 1]
+  explodeFactor?: number; // [0, 1]
+  rootFaceId?: string;
+  cuttingPlane?: Plane3D | null;
+  crossSectionVertices?: Point3D[];
+  splitSeparation?: number; // [0, 1]
+  showCuttingPlane?: boolean;
+  xrayMode?: boolean;
 }
 
 export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
@@ -30,13 +46,24 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
   onSelectElement,
   onAddPoint,
   onAddSegment,
-  freehandStrokes,
-  onAddStroke,
+  onAddPolygon,
+  freehandStrokes: _freehandStrokes,
+  onAddStroke: _onAddStroke,
   showGrid = true,
   showAxes = true,
+  cameraPreset = 'standard',
+  autoHiddenEdges = true,
+  polyhedron = null,
+  unfoldFactor = 0,
+  explodeFactor = 0,
+  rootFaceId = 'face_base',
+  cuttingPlane = null,
+  crossSectionVertices = [],
+  splitSeparation = 0,
+  showCuttingPlane = false,
+  xrayMode = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const freehandCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -49,21 +76,30 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
   const polygonsGroupRef = useRef<THREE.Group>(new THREE.Group());
   const solidsGroupRef = useRef<THREE.Group>(new THREE.Group());
   const helpersGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const deconstructionGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const cuttingGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const previewLineGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const xrayGroupRef = useRef<THREE.Group>(new THREE.Group());
+
+  // Interactive CAD Elements
+  const previewLineMeshRef = useRef<THREE.Line | null>(null);
+  const hoverMarkerMeshRef = useRef<THREE.Mesh | null>(null);
 
   // Point meshes map for fast raycasting & lookups
   const pointMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
 
-  // Segment creation state: first clicked point
+  // Segment / Polygon / Perpendicular creation state
   const [segmentStartPointId, setSegmentStartPointId] = useState<string | null>(null);
+  const [polygonDraftIds, setPolygonDraftIds] = useState<string[]>([]);
 
-  // 2D Projected labels for screen display
-  const [projectedLabels, setProjectedLabels] = useState<
-    { id: string; name: string; x: number; y: number; visible: boolean; color: string }[]
-  >([]);
+  // Zero-re-render magnetic hover refs & DOM HUD refs
+  const hoveredPointRef = useRef<GeometryPoint | null>(null);
+  const hoveredEdgeHitRef = useRef<{ point: [number, number, number]; edgeId: string; ratioLabel?: string } | null>(null);
+  const edgeHintRef = useRef<HTMLDivElement>(null);
+  const statusTextRef = useRef<HTMLSpanElement>(null);
 
-  // Freehand drawing state
-  const isDrawingRef = useRef(false);
-  const currentStrokeRef = useRef<{ x: number; y: number }[]>([]);
+  // Pointer down coordinate to differentiate clean clicks from camera orbit drags
+  const pointerDownCoordRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   // Determine which element IDs are visible based on step
   const visibleElementIds = React.useMemo(() => {
@@ -72,17 +108,76 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     return step ? new Set(step.elementIds) : null;
   }, [document.steps, activeStepId]);
 
+  // Direct GPU Label Transformation Function (No React re-rendering, perfectly glued to vertices)
+  const updateDomLabels = useCallback(() => {
+    const container = containerRef.current;
+    const camera = cameraRef.current;
+    if (!container || !camera) return;
+
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (width <= 0 || height <= 0) return;
+
+    const tempVec = new THREE.Vector3();
+
+    // 1. Regular 3D Document Points
+    document.points.forEach((pt) => {
+      const el = window.document.getElementById(`proj-3d-lbl-${pt.id}`);
+      if (!el) return;
+
+      if (visibleElementIds && !visibleElementIds.has(pt.id)) {
+        el.style.display = 'none';
+        return;
+      }
+
+      tempVec.set(pt.coords[0], pt.coords[1], pt.coords[2]);
+      tempVec.project(camera);
+
+      // Check if point is in front of camera
+      if (tempVec.z >= 1) {
+        el.style.display = 'none';
+        return;
+      }
+
+      el.style.display = 'block';
+      const screenX = ((tempVec.x + 1) * width) / 2;
+      const screenY = ((-tempVec.y + 1) * height) / 2;
+      el.style.transform = `translate3d(${Math.round(screenX)}px, ${Math.round(screenY - 10)}px, 0) translate(-50%, -100%)`;
+    });
+
+    // 2. Unfolded Face Vertices (when unfolding animation is active)
+    if (unfoldFactor > 0 && polyhedron) {
+      const unfolded = polyhedron.computeUnfoldedFaces(rootFaceId, unfoldFactor);
+      unfolded.forEach((uf) => {
+        uf.vertices.forEach((v) => {
+          const el = window.document.getElementById(`proj-3d-unfold-lbl-${v.id}`);
+          if (!el) return;
+          tempVec.set(v.x, v.y, v.z);
+          tempVec.project(camera);
+          if (tempVec.z >= 1) {
+            el.style.display = 'none';
+            return;
+          }
+          el.style.display = 'block';
+          const screenX = ((tempVec.x + 1) * width) / 2;
+          const screenY = ((-tempVec.y + 1) * height) / 2;
+          el.style.transform = `translate3d(${Math.round(screenX)}px, ${Math.round(screenY - 10)}px, 0) translate(-50%, -100%)`;
+        });
+      });
+    }
+  }, [document.points, visibleElementIds, unfoldFactor, polyhedron, rootFaceId]);
+
   // 1. Initialize Scene, Camera, Renderer, Controls
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const width = container.clientWidth;
-    const height = container.clientHeight;
+    const width = container.clientWidth || 800;
+    const height = container.clientHeight || 600;
 
     // Scene
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0f172a); // Slate 900
+    scene.background = new THREE.Color(0x0a0f1d); // Deep slate space
     sceneRef.current = scene;
 
     // Camera
@@ -95,7 +190,7 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
-      preserveDrawingBuffer: true, // Needed for snapshot export!
+      preserveDrawingBuffer: true,
     });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -108,30 +203,59 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     // OrbitControls
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.05;
+    controls.dampingFactor = 0.06;
     controls.target.set(0, 1.5, 0);
-    controls.maxDistance = 40;
+    controls.maxDistance = 45;
     controls.minDistance = 2;
     controlsRef.current = controls;
 
     // Lights
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.85);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
     scene.add(ambientLight);
 
-    const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.9);
+    const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.95);
     dirLight1.position.set(10, 20, 10);
     scene.add(dirLight1);
 
-    const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.4);
+    const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.45);
     dirLight2.position.set(-10, -10, -10);
     scene.add(dirLight2);
 
-    // Groups
+    // Add Scene Groups
     scene.add(helpersGroupRef.current);
     scene.add(polygonsGroupRef.current);
     scene.add(segmentsGroupRef.current);
     scene.add(solidsGroupRef.current);
     scene.add(pointsGroupRef.current);
+    scene.add(deconstructionGroupRef.current);
+    scene.add(cuttingGroupRef.current);
+    scene.add(previewLineGroupRef.current);
+    scene.add(xrayGroupRef.current);
+
+    // Create Interactive Rubberband Line (Live CAD preview)
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 0)]);
+    const lineMat = new THREE.LineDashedMaterial({
+      color: 0xf59e0b, // Golden glow
+      dashSize: 0.25,
+      gapSize: 0.15,
+      linewidth: 3,
+    });
+    const previewLine = new THREE.Line(lineGeo, lineMat);
+    previewLine.visible = false;
+    previewLineGroupRef.current.add(previewLine);
+    previewLineMeshRef.current = previewLine;
+
+    // Create Magnetic Hover Snap Marker (Pulsing Golden Sphere)
+    const markerGeo = new THREE.SphereGeometry(0.14, 16, 16);
+    const markerMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const hoverMarker = new THREE.Mesh(markerGeo, markerMat);
+    hoverMarker.visible = false;
+    previewLineGroupRef.current.add(hoverMarker);
+    hoverMarkerMeshRef.current = hoverMarker;
 
     // Render loop
     let animationFrameId: number;
@@ -140,8 +264,8 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       controls.update();
       renderer.render(scene, camera);
 
-      // Update projected 2D label positions
-      updateLabels(camera, width, height);
+      // Direct GPU transform update for 2D labels - zero lag, zero CSS transition drift!
+      updateDomLabels();
     };
     animate();
 
@@ -150,26 +274,67 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       if (!container || !rendererRef.current || !cameraRef.current) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
+      if (w <= 0 || h <= 0) return;
       cameraRef.current.aspect = w / h;
       cameraRef.current.updateProjectionMatrix();
       rendererRef.current.setSize(w, h);
+      updateDomLabels();
     };
     window.addEventListener('resize', handleResize);
+
+    // Escape Key listener to cancel CAD line drawing
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSegmentStartPointId(null);
+        if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+        if (hoverMarkerMeshRef.current) hoverMarkerMeshRef.current.visible = false;
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
 
     return () => {
       cancelAnimationFrame(animationFrameId);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('keydown', handleKeyDown);
       renderer.dispose();
       controls.dispose();
     };
-  }, []);
+  }, [updateDomLabels]);
 
-  // Update OrbitControls enabled state according to active tool
+  // Handle Camera Presets (Textbook views: Standard SGK, Front, Top, Left, Right, Isometric)
   useEffect(() => {
-    if (!controlsRef.current) return;
-    // When drawing freehand with pen, disable orbit controls so canvas gets drag events
-    controlsRef.current.enabled = tool !== 'pen';
-  }, [tool]);
+    if (!cameraRef.current || !controlsRef.current || !cameraPreset) return;
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+
+    switch (cameraPreset) {
+      case 'standard': // Chuẩn SGK
+        camera.position.set(6, 6, 8);
+        controls.target.set(0, 1.5, 0);
+        break;
+      case 'front': // Chính diện
+        camera.position.set(0, 1.5, 12);
+        controls.target.set(0, 1.5, 0);
+        break;
+      case 'top': // Từ trên
+        camera.position.set(0, 14, 0.001);
+        controls.target.set(0, 0, 0);
+        break;
+      case 'left': // Bên trái
+        camera.position.set(-12, 1.5, 0);
+        controls.target.set(0, 1.5, 0);
+        break;
+      case 'right': // Bên phải
+        camera.position.set(12, 1.5, 0);
+        controls.target.set(0, 1.5, 0);
+        break;
+      case 'isometric': // Chéo trục đo
+        camera.position.set(8, 8, 8);
+        controls.target.set(0, 1.5, 0);
+        break;
+    }
+    controls.update();
+  }, [cameraPreset]);
 
   // Update Grid and Axes Helpers
   useEffect(() => {
@@ -183,55 +348,175 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     }
 
     if (showAxes) {
-      const axes = new THREE.AxesHelper(4);
+      const axes = new THREE.AxesHelper(3.5);
       group.add(axes);
     }
   }, [showGrid, showAxes]);
 
-  // Project 3D Point coordinates to 2D screen coordinates for crisp typography
-  const updateLabels = (camera: THREE.PerspectiveCamera, width: number, height: number) => {
-    const labels: { id: string; name: string; x: number; y: number; visible: boolean; color: string }[] = [];
-    const tempVec = new THREE.Vector3();
-
-    document.points.forEach((pt) => {
-      if (visibleElementIds && !visibleElementIds.has(pt.id)) return;
-
-      tempVec.set(pt.coords[0], pt.coords[1], pt.coords[2]);
-      tempVec.project(camera);
-
-      // Check if in front of camera
-      const isVisible = tempVec.z < 1;
-      const screenX = ((tempVec.x + 1) * width) / 2;
-      const screenY = ((-tempVec.y + 1) * height) / 2;
-
-      labels.push({
-        id: pt.id,
-        name: pt.name,
-        x: screenX,
-        y: screenY,
-        visible: isVisible,
-        color: pt.color || '#38bdf8',
-      });
-    });
-
-    setProjectedLabels(labels);
-  };
-
-  // Re-build 3D Meshes whenever document or activeStepId changes
+  // Re-build 3D Meshes whenever document, activeStepId, unfoldFactor, explodeFactor, or polyhedron changes
   useEffect(() => {
     const pointsGroup = pointsGroupRef.current;
     const segmentsGroup = segmentsGroupRef.current;
     const polygonsGroup = polygonsGroupRef.current;
     const solidsGroup = solidsGroupRef.current;
+    const deconstructionGroup = deconstructionGroupRef.current;
+    const xrayGroup = xrayGroupRef.current;
 
     pointsGroup.clear();
     segmentsGroup.clear();
     polygonsGroup.clear();
     solidsGroup.clear();
+    deconstructionGroup.clear();
+    cuttingGroupRef.current.clear();
+    xrayGroup.clear();
     pointMeshMapRef.current.clear();
+
+    const isDeconstructionActive = (unfoldFactor > 0 || explodeFactor > 0) && polyhedron !== null;
+
+    if (isDeconstructionActive && polyhedron) {
+      if (unfoldFactor > 0) {
+        const unfoldedFaces = polyhedron.computeUnfoldedFaces(rootFaceId, unfoldFactor);
+
+        unfoldedFaces.forEach((uf) => {
+          const isSelected = selectedElementId === uf.faceId;
+          const polyGeo = new THREE.BufferGeometry();
+          const vertices: number[] = [];
+          const linePts: THREE.Vector3[] = [];
+
+          uf.vertices.forEach((v) => {
+            linePts.push(new THREE.Vector3(v.x, v.y, v.z));
+          });
+          // Fan triangulation
+          for (let i = 1; i < uf.vertices.length - 1; i++) {
+            vertices.push(uf.vertices[0].x, uf.vertices[0].y, uf.vertices[0].z);
+            vertices.push(uf.vertices[i].x, uf.vertices[i].y, uf.vertices[i].z);
+            vertices.push(uf.vertices[i + 1].x, uf.vertices[i + 1].y, uf.vertices[i + 1].z);
+          }
+          polyGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+          polyGeo.computeVertexNormals();
+
+          const polyMat = new THREE.MeshStandardMaterial({
+            color: isSelected ? 0xf59e0b : new THREE.Color(uf.color || '#3b82f6').getHex(),
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: isSelected ? 0.75 : 0.55,
+            roughness: 0.85,
+            metalness: 0.0,
+            flatShading: true,
+          });
+
+          const mesh = new THREE.Mesh(polyGeo, polyMat);
+          mesh.userData = { id: uf.faceId, type: 'unfoldedFace', label: uf.label };
+          deconstructionGroup.add(mesh);
+
+          // Boundary line loop for face
+          const edgeGeo = new THREE.BufferGeometry().setFromPoints([...linePts, linePts[0]]);
+          const edgeMat = new THREE.LineBasicMaterial({
+            color: isSelected ? 0xffffff : 0xe2e8f0,
+            linewidth: 2,
+          });
+          const edgeLine = new THREE.Line(edgeGeo, edgeMat);
+          deconstructionGroup.add(edgeLine);
+
+          // Vertex markers at moving vertices
+          uf.vertices.forEach((v) => {
+            const vGeo = new THREE.SphereGeometry(0.08, 16, 16);
+            const vMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+            const vMesh = new THREE.Mesh(vGeo, vMat);
+            vMesh.position.set(v.x, v.y, v.z);
+            deconstructionGroup.add(vMesh);
+          });
+        });
+      } else if (explodeFactor > 0) {
+        const explodedFaces = polyhedron.computeExplodedView(explodeFactor, 2.5);
+
+        explodedFaces.forEach((ef) => {
+          const face = polyhedron.faces.get(ef.faceId);
+          const isSelected = selectedElementId === ef.faceId;
+          const polyGeo = new THREE.BufferGeometry();
+          const vertices: number[] = [];
+          const linePts: THREE.Vector3[] = [];
+
+          ef.transformedVertices.forEach((v) => {
+            linePts.push(new THREE.Vector3(v.x, v.y, v.z));
+          });
+          for (let i = 1; i < ef.transformedVertices.length - 1; i++) {
+            vertices.push(ef.transformedVertices[0].x, ef.transformedVertices[0].y, ef.transformedVertices[0].z);
+            vertices.push(ef.transformedVertices[i].x, ef.transformedVertices[i].y, ef.transformedVertices[i].z);
+            vertices.push(ef.transformedVertices[i + 1].x, ef.transformedVertices[i + 1].y, ef.transformedVertices[i + 1].z);
+          }
+          polyGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+          polyGeo.computeVertexNormals();
+
+          const polyMat = new THREE.MeshStandardMaterial({
+            color: isSelected ? 0xf59e0b : new THREE.Color(face?.color || '#3b82f6').getHex(),
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: isSelected ? 0.75 : 0.55,
+            roughness: 0.85,
+            metalness: 0.0,
+            flatShading: true,
+          });
+
+          const mesh = new THREE.Mesh(polyGeo, polyMat);
+          mesh.userData = { id: ef.faceId, type: 'explodedFace', label: face?.label };
+          deconstructionGroup.add(mesh);
+
+          // Boundary line loop for face
+          const edgeGeo = new THREE.BufferGeometry().setFromPoints([...linePts, linePts[0]]);
+          const edgeMat = new THREE.LineBasicMaterial({
+            color: 0xffffff,
+            linewidth: 2,
+          });
+          const edgeLine = new THREE.Line(edgeGeo, edgeMat);
+          deconstructionGroup.add(edgeLine);
+
+          // Guideline connecting original vertices to exploded vertices
+          if (face) {
+            face.vertexIds.forEach((vid, vi) => {
+              const origV = polyhedron.vertices.get(vid)!.point;
+              const expV = ef.transformedVertices[vi];
+              const rayGeo = new THREE.BufferGeometry().setFromPoints([
+                new THREE.Vector3(origV.x, origV.y, origV.z),
+                new THREE.Vector3(expV.x, expV.y, expV.z),
+              ]);
+              const rayMat = new THREE.LineDashedMaterial({
+                color: 0x94a3b8,
+                dashSize: 0.15,
+                gapSize: 0.1,
+              });
+              const rayLine = new THREE.Line(rayGeo, rayMat);
+              rayLine.computeLineDistances();
+              deconstructionGroup.add(rayLine);
+            });
+          }
+        });
+      }
+      return;
+    }
 
     const pointMap = new Map<string, GeometryPoint>();
     document.points.forEach((p) => pointMap.set(p.id, p));
+
+    // Calculate Split Separation Vector for Physical Solid Slicing
+    const splitOffset =
+      splitSeparation > 0 && cuttingPlane
+        ? new THREE.Vector3(
+            cuttingPlane.normal.x * splitSeparation * 1.5,
+            cuttingPlane.normal.y * splitSeparation * 1.5,
+            cuttingPlane.normal.z * splitSeparation * 1.5
+          )
+        : null;
+
+    const isUpper = (coords: number[]) => {
+      if (!cuttingPlane) return false;
+      return (
+        cuttingPlane.normal.x * coords[0] +
+        cuttingPlane.normal.y * coords[1] +
+        cuttingPlane.normal.z * coords[2] +
+        cuttingPlane.d
+      ) > 0.001;
+    };
 
     // 1. Render Points
     document.points.forEach((pt) => {
@@ -240,17 +525,22 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       const isSelected = selectedElementId === pt.id;
       const isConnecting = segmentStartPointId === pt.id;
 
-      const sphereGeo = new THREE.SphereGeometry(pt.size || 0.12, 24, 24);
-      const color = isSelected ? 0xf59e0b : isConnecting ? 0x10b981 : new THREE.Color(pt.color || '#3b82f6').getHex();
+      const pointRadius = pt.size && pt.size < 0.5 ? pt.size : 0.09;
+      const sphereGeo = new THREE.SphereGeometry(pointRadius, 16, 16);
+      const color = isSelected ? 0xf59e0b : isConnecting ? 0x10b981 : new THREE.Color(pt.color || '#38bdf8').getHex();
       const sphereMat = new THREE.MeshStandardMaterial({
         color,
-        roughness: 0.2,
-        metalness: 0.8,
-        emissive: isSelected ? 0x78350f : isConnecting ? 0x064e3b : 0x000000,
+        roughness: 0.5,
+        metalness: 0.1,
+        emissive: isSelected ? 0xb45309 : isConnecting ? 0x064e3b : 0x000000,
       });
 
       const mesh = new THREE.Mesh(sphereGeo, sphereMat);
-      mesh.position.set(pt.coords[0], pt.coords[1], pt.coords[2]);
+      const upper = isUpper(pt.coords);
+      const px = pt.coords[0] + (upper && splitOffset ? splitOffset.x : 0);
+      const py = pt.coords[1] + (upper && splitOffset ? splitOffset.y : 0);
+      const pz = pt.coords[2] + (upper && splitOffset ? splitOffset.z : 0);
+      mesh.position.set(px, py, pz);
       mesh.userData = { id: pt.id, type: 'point', name: pt.name };
 
       pointsGroup.add(mesh);
@@ -266,15 +556,25 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       if (!p1 || !p2) return;
 
       const isSelected = selectedElementId === seg.id;
-      const v1 = new THREE.Vector3(...p1.coords);
-      const v2 = new THREE.Vector3(...p2.coords);
+      const p1Upper = isUpper(p1.coords);
+      const p2Upper = isUpper(p2.coords);
+      const v1 = new THREE.Vector3(
+        p1.coords[0] + (p1Upper && splitOffset ? splitOffset.x : 0),
+        p1.coords[1] + (p1Upper && splitOffset ? splitOffset.y : 0),
+        p1.coords[2] + (p1Upper && splitOffset ? splitOffset.z : 0)
+      );
+      const v2 = new THREE.Vector3(
+        p2.coords[0] + (p2Upper && splitOffset ? splitOffset.x : 0),
+        p2.coords[1] + (p2Upper && splitOffset ? splitOffset.y : 0),
+        p2.coords[2] + (p2Upper && splitOffset ? splitOffset.z : 0)
+      );
 
       const geometry = new THREE.BufferGeometry().setFromPoints([v1, v2]);
       const color = isSelected ? 0xf59e0b : new THREE.Color(seg.color || '#0284c7').getHex();
 
       let lineMesh: THREE.Line;
-      if (seg.dashed) {
-        // Hidden line representation (standard Vietnam geometry textbook standard)
+      const isDashed = autoHiddenEdges ? seg.dashed : false;
+      if (isDashed) {
         const dashedMat = new THREE.LineDashedMaterial({
           color,
           dashSize: 0.25,
@@ -304,83 +604,247 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       const polyGeo = new THREE.BufferGeometry();
       const vertices: number[] = [];
 
-      // Fan triangulation from vertex 0
       for (let i = 1; i < pts.length - 1; i++) {
-        vertices.push(...pts[0].coords);
-        vertices.push(...pts[i].coords);
-        vertices.push(...pts[i + 1].coords);
+        const u0 = isUpper(pts[0].coords);
+        const ui = isUpper(pts[i].coords);
+        const uNext = isUpper(pts[i + 1].coords);
+
+        vertices.push(
+          pts[0].coords[0] + (u0 && splitOffset ? splitOffset.x : 0),
+          pts[0].coords[1] + (u0 && splitOffset ? splitOffset.y : 0),
+          pts[0].coords[2] + (u0 && splitOffset ? splitOffset.z : 0),
+          pts[i].coords[0] + (ui && splitOffset ? splitOffset.x : 0),
+          pts[i].coords[1] + (ui && splitOffset ? splitOffset.y : 0),
+          pts[i].coords[2] + (ui && splitOffset ? splitOffset.z : 0),
+          pts[i + 1].coords[0] + (uNext && splitOffset ? splitOffset.x : 0),
+          pts[i + 1].coords[1] + (uNext && splitOffset ? splitOffset.y : 0),
+          pts[i + 1].coords[2] + (uNext && splitOffset ? splitOffset.z : 0)
+        );
       }
 
       polyGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
       polyGeo.computeVertexNormals();
 
-      const polyMat = new THREE.MeshBasicMaterial({
+      const polyMat = new THREE.MeshStandardMaterial({
         color: isSelected ? 0xf59e0b : new THREE.Color(poly.color || '#38bdf8').getHex(),
         transparent: true,
-        opacity: isSelected ? 0.45 : poly.opacity ?? 0.2,
+        opacity: isSelected ? 0.65 : xrayMode ? 0.12 : poly.opacity ?? 0.35,
         side: THREE.DoubleSide,
-        depthWrite: false,
+        roughness: 0.85,
+        metalness: 0.0,
+        flatShading: true,
       });
 
       const mesh = new THREE.Mesh(polyGeo, polyMat);
-      mesh.userData = { id: poly.id, type: 'polygon' };
+      mesh.userData = { id: poly.id, type: 'polygon', label: poly.label };
       polygonsGroup.add(mesh);
+
+      if (isSelected) {
+        const linePts = pts.map((p) => {
+          const u = isUpper(p.coords);
+          return new THREE.Vector3(
+            p.coords[0] + (u && splitOffset ? splitOffset.x : 0),
+            p.coords[1] + (u && splitOffset ? splitOffset.y : 0),
+            p.coords[2] + (u && splitOffset ? splitOffset.z : 0)
+          );
+        });
+        linePts.push(linePts[0]);
+        const selGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+        const selMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, linewidth: 3 });
+        const selLine = new THREE.Line(selGeo, selMat);
+        polygonsGroup.add(selLine);
+      }
     });
 
-    // 4. Render Solids (Primitives)
-    document.solids.forEach((solid) => {
-      if (visibleElementIds && !visibleElementIds.has(solid.id)) return;
+    // 4. Render 3D Cutting Plane Mesh & Boundaries
+    if (showCuttingPlane && cuttingPlane) {
+      const n = cuttingPlane.normal;
+      const p = cuttingPlane.point;
+      const arb = Math.abs(n.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+      const u = n.cross(arb).normalize();
+      const v = n.cross(u).normalize();
+      const size = 3.6;
 
-      let geo: THREE.BufferGeometry;
-      const { baseSize = 2, height = 3, radius = 1.5, width = 2, depth = 2, position = [0, height / 2, 0] } =
-        solid.params;
+      const c1 = p.position.add(u.multiply(size)).add(v.multiply(size));
+      const c2 = p.position.subtract(u.multiply(size)).add(v.multiply(size));
+      const c3 = p.position.subtract(u.multiply(size)).subtract(v.multiply(size));
+      const c4 = p.position.add(u.multiply(size)).subtract(v.multiply(size));
 
-      switch (solid.type) {
-        case 'cuboid':
-          geo = new THREE.BoxGeometry(width, height, depth);
-          break;
-        case 'cylinder':
-          geo = new THREE.CylinderGeometry(radius, radius, height, 32);
-          break;
-        case 'cone':
-          geo = new THREE.ConeGeometry(radius, height, 32);
-          break;
-        case 'sphere':
-          geo = new THREE.SphereGeometry(radius, 32, 32);
-          break;
-        case 'pyramid':
-          geo = new THREE.ConeGeometry(baseSize, height, 4);
-          break;
-        default:
-          geo = new THREE.BoxGeometry(2, 2, 2);
-      }
+      const planeGeo = new THREE.BufferGeometry();
+      const planeVerts = [
+        c1.x, c1.y, c1.z,  c2.x, c2.y, c2.z,  c3.x, c3.y, c3.z,
+        c1.x, c1.y, c1.z,  c3.x, c3.y, c3.z,  c4.x, c4.y, c4.z,
+      ];
+      planeGeo.setAttribute('position', new THREE.Float32BufferAttribute(planeVerts, 3));
+      planeGeo.computeVertexNormals();
 
-      const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(solid.color || '#6366f1').getHex(),
+      const planeMat = new THREE.MeshBasicMaterial({
+        color: 0x06b6d4, // Cyan glow
         transparent: true,
-        opacity: solid.opacity ?? 0.6,
+        opacity: 0.2,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+      cuttingGroupRef.current.add(planeMesh);
+
+      const borderGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(c1.x, c1.y, c1.z),
+        new THREE.Vector3(c2.x, c2.y, c2.z),
+        new THREE.Vector3(c3.x, c3.y, c3.z),
+        new THREE.Vector3(c4.x, c4.y, c4.z),
+        new THREE.Vector3(c1.x, c1.y, c1.z),
+      ]);
+      const borderLine = new THREE.Line(borderGeo, new THREE.LineBasicMaterial({ color: 0x22d3ee, linewidth: 2 }));
+      cuttingGroupRef.current.add(borderLine);
+    }
+
+    // 5. Render 3D Cross-Section (Thiết Diện) Caps & Outlines
+    if (crossSectionVertices && crossSectionVertices.length >= 3) {
+      const csGeo = new THREE.BufferGeometry();
+      const csVerts: number[] = [];
+      const csPts: THREE.Vector3[] = [];
+      crossSectionVertices.forEach((pt) => {
+        csPts.push(new THREE.Vector3(pt.x, pt.y, pt.z));
+      });
+      for (let i = 1; i < crossSectionVertices.length - 1; i++) {
+        csVerts.push(crossSectionVertices[0].x, crossSectionVertices[0].y, crossSectionVertices[0].z);
+        csVerts.push(crossSectionVertices[i].x, crossSectionVertices[i].y, crossSectionVertices[i].z);
+        csVerts.push(crossSectionVertices[i + 1].x, crossSectionVertices[i + 1].y, crossSectionVertices[i + 1].z);
+      }
+      csGeo.setAttribute('position', new THREE.Float32BufferAttribute(csVerts, 3));
+      csGeo.computeVertexNormals();
+
+      const csMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b, // Amber glow
+        emissive: 0x78350f,
+        side: THREE.DoubleSide,
         roughness: 0.3,
         metalness: 0.2,
       });
+      const csMesh = new THREE.Mesh(csGeo, csMat);
+      cuttingGroupRef.current.add(csMesh);
 
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(position[0], position[1], position[2]);
-      mesh.userData = { id: solid.id, type: 'solid' };
+      const csOutlineGeo = new THREE.BufferGeometry().setFromPoints([...csPts, csPts[0]]);
+      const csOutline = new THREE.Line(csOutlineGeo, new THREE.LineBasicMaterial({ color: 0xfbbf24, linewidth: 3 }));
+      cuttingGroupRef.current.add(csOutline);
 
-      // Add wireframe edge helper
-      const wireframe = new THREE.LineSegments(
-        new THREE.WireframeGeometry(geo),
-        new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })
-      );
-      mesh.add(wireframe);
+      if (splitOffset) {
+        const csUpperMesh = csMesh.clone();
+        csUpperMesh.position.add(splitOffset);
+        cuttingGroupRef.current.add(csUpperMesh);
 
-      solidsGroup.add(mesh);
-    });
-  }, [document, visibleElementIds, selectedElementId, segmentStartPointId]);
+        const csUpperOutline = csOutline.clone();
+        csUpperOutline.position.add(splitOffset);
+        cuttingGroupRef.current.add(csUpperOutline);
+      }
 
-  // Handle Raycasting and Click on 3D Canvas
-  const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (tool === 'orbit' || tool === 'pen') return;
+      crossSectionVertices.forEach((pt) => {
+        const sGeo = new THREE.SphereGeometry(0.1, 16, 16);
+        const sMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+        const sMesh = new THREE.Mesh(sGeo, sMat);
+        sMesh.position.set(pt.x, pt.y, pt.z);
+        cuttingGroupRef.current.add(sMesh);
+
+        if (splitOffset) {
+          const sUpperMesh = sMesh.clone();
+          sUpperMesh.position.add(splitOffset);
+          cuttingGroupRef.current.add(sUpperMesh);
+        }
+      });
+    }
+
+    // 6. X-Ray Internal Line Helpers (Only if not already present in segments)
+    if (xrayMode) {
+      const hasAltitudeSegment = document.segments.some((s) => s.label === 'SO' || s.id.includes('SO'));
+      if (!hasAltitudeSegment) {
+        const apex = document.points.find((p) => p.name === 'S' || p.id === 'p_S');
+        const center = document.points.find((p) => p.name === 'O' || p.id === 'p_O') || { coords: [0, 0, 0] };
+        if (apex) {
+          const soGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(...apex.coords),
+            new THREE.Vector3(...center.coords),
+          ]);
+          const soMat = new THREE.LineDashedMaterial({ color: 0x38bdf8, dashSize: 0.2, gapSize: 0.1 });
+          const soLine = new THREE.Line(soGeo, soMat);
+          soLine.computeLineDistances();
+          xrayGroup.add(soLine);
+        }
+      }
+    }
+  }, [
+    document,
+    visibleElementIds,
+    selectedElementId,
+    segmentStartPointId,
+    unfoldFactor,
+    explodeFactor,
+    polyhedron,
+    rootFaceId,
+    cuttingPlane,
+    crossSectionVertices,
+    splitSeparation,
+    showCuttingPlane,
+    xrayMode,
+    autoHiddenEdges,
+  ]);
+
+  // Screen-space Magnetic Point Finder (24px Snap Radius)
+  const findNearestPointScreen = useCallback(
+    (clientX: number, clientY: number): GeometryPoint | null => {
+      const container = containerRef.current;
+      const camera = cameraRef.current;
+      if (!container || !camera) return null;
+
+      const rect = container.getBoundingClientRect();
+      const mouseX = clientX - rect.left;
+      const mouseY = clientY - rect.top;
+      const width = rect.width;
+      const height = rect.height;
+
+      let closestPoint: GeometryPoint | null = null;
+      let closestDist = 24; // 24px magnetic snap radius
+
+      const tempVec = new THREE.Vector3();
+      document.points.forEach((pt) => {
+        if (visibleElementIds && !visibleElementIds.has(pt.id)) return;
+        tempVec.set(pt.coords[0], pt.coords[1], pt.coords[2]);
+        tempVec.project(camera);
+        if (tempVec.z >= 1) return; // Behind camera
+        const sx = ((tempVec.x + 1) * width) / 2;
+        const sy = ((-tempVec.y + 1) * height) / 2;
+        const d = Math.hypot(mouseX - sx, mouseY - sy);
+        if (d < closestDist) {
+          closestDist = d;
+          closestPoint = pt;
+        }
+      });
+
+      return closestPoint;
+    },
+    [document.points, visibleElementIds]
+  );
+
+  // Cancel active 3D drawing on Escape
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSegmentStartPointId(null);
+        setPolygonDraftIds([]);
+        if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+      } else if (e.key === 'Enter' && tool === 'polygon' && polygonDraftIds.length >= 3 && onAddPolygon) {
+        onAddPolygon(polygonDraftIds);
+        setPolygonDraftIds([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tool, polygonDraftIds, onAddPolygon]);
+
+  // Mouse Move: Zero-Re-Render Magnetic Snapping (Vertices, Exact Midpoints 1/2, Thirds 1/3, 2/3)
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Skip raycasting while dragging camera orbit!
+    if (pointerDownCoordRef.current) return;
 
     const container = containerRef.current;
     const camera = cameraRef.current;
@@ -392,222 +856,535 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       -((e.clientY - rect.top) / rect.height) * 2 + 1
     );
 
-    const raycaster = new THREE.Raycaster();
-    raycaster.setFromCamera(mouse, camera);
+    // 1. Check Magnetic Point Snap
+    const snapPt = findNearestPointScreen(e.clientX, e.clientY);
+    hoveredPointRef.current = snapPt;
 
-    // 1. Check intersection with existing point meshes
-    const pointMeshes = Array.from(pointMeshMapRef.current.values());
-    const pointIntersects = raycaster.intersectObjects(pointMeshes, false);
+    let activeTargetCoords: [number, number, number] | null = null;
 
-    if (pointIntersects.length > 0) {
-      const clickedMesh = pointIntersects[0].object as THREE.Mesh;
-      const pointId = clickedMesh.userData.id as string;
-
-      if (tool === 'select') {
-        onSelectElement(pointId, 'point');
-        return;
+    if (snapPt) {
+      activeTargetCoords = snapPt.coords;
+      hoveredEdgeHitRef.current = null;
+      if (hoverMarkerMeshRef.current) {
+        hoverMarkerMeshRef.current.position.set(...snapPt.coords);
+        (hoverMarkerMeshRef.current.material as THREE.MeshBasicMaterial).color.setHex(0xf59e0b);
+        hoverMarkerMeshRef.current.visible = true;
       }
+      if (edgeHintRef.current) edgeHintRef.current.style.display = 'none';
+      if (statusTextRef.current) {
+        statusTextRef.current.textContent = `Bắt điểm từ tính: Đỉnh ${snapPt.name} (Nhấp để nối hoặc chọn)`;
+      }
+    } else {
+      // 2. Check Magnetic Edge Snap + Exact Ratio Snapping (1/2, 1/3, 2/3)
+      const raycaster = new THREE.Raycaster();
+      raycaster.params.Line = { threshold: 0.32 };
+      raycaster.setFromCamera(mouse, camera);
 
-      if (tool === 'segment') {
-        if (!segmentStartPointId) {
-          // Select start point
-          setSegmentStartPointId(pointId);
-        } else {
-          // Connect to end point
-          if (segmentStartPointId !== pointId) {
-            onAddSegment(segmentStartPointId, pointId);
+      if (segmentsGroupRef.current.children.length > 0) {
+        const lineHits = raycaster.intersectObjects(segmentsGroupRef.current.children, false);
+        if (lineHits.length > 0) {
+          const hit = lineHits[0];
+          const edgeId = hit.object.userData?.id || 'edge';
+          let coords: [number, number, number] = [
+            Math.round(hit.point.x * 100) / 100,
+            Math.round(hit.point.y * 100) / 100,
+            Math.round(hit.point.z * 100) / 100,
+          ];
+          let ratioLabel = '';
+          let snapColor = 0xf59e0b;
+
+          const seg = document.segments.find((s) => s.id === edgeId);
+          if (seg) {
+            const p1 = document.points.find((p) => p.id === seg.startPointId);
+            const p2 = document.points.find((p) => p.id === seg.endPointId);
+            if (p1 && p2) {
+              const vx = p2.coords[0] - p1.coords[0];
+              const vy = p2.coords[1] - p1.coords[1];
+              const vz = p2.coords[2] - p1.coords[2];
+              const lenSq = vx * vx + vy * vy + vz * vz;
+              if (lenSq > 0.0001) {
+                const t = Math.max(
+                  0,
+                  Math.min(
+                    1,
+                    ((hit.point.x - p1.coords[0]) * vx +
+                      (hit.point.y - p1.coords[1]) * vy +
+                      (hit.point.z - p1.coords[2]) * vz) /
+                      lenSq
+                  )
+                );
+                let snappedT = t;
+                if (tool === 'midpoint' || Math.abs(t - 0.5) < 0.09) {
+                  snappedT = 0.5;
+                  ratioLabel = `Trung điểm ${p1.name}${p2.name} (1/2)`;
+                  snapColor = 0x10b981;
+                } else if (Math.abs(t - 1 / 3) < 0.06) {
+                  snappedT = 1 / 3;
+                  ratioLabel = `Điểm chia 1/3 ${p1.name}${p2.name}`;
+                  snapColor = 0x38bdf8;
+                } else if (Math.abs(t - 2 / 3) < 0.06) {
+                  snappedT = 2 / 3;
+                  ratioLabel = `Điểm chia 2/3 ${p1.name}${p2.name}`;
+                  snapColor = 0x38bdf8;
+                }
+                coords = [
+                  Math.round((p1.coords[0] + vx * snappedT) * 100) / 100,
+                  Math.round((p1.coords[1] + vy * snappedT) * 100) / 100,
+                  Math.round((p1.coords[2] + vz * snappedT) * 100) / 100,
+                ];
+              }
+            }
           }
-          setSegmentStartPointId(null);
+
+          hoveredEdgeHitRef.current = { point: coords, edgeId, ratioLabel };
+          activeTargetCoords = coords;
+
+          if (hoverMarkerMeshRef.current) {
+            hoverMarkerMeshRef.current.position.set(...coords);
+            (hoverMarkerMeshRef.current.material as THREE.MeshBasicMaterial).color.setHex(snapColor);
+            hoverMarkerMeshRef.current.visible = true;
+          }
+          if (edgeHintRef.current) {
+            edgeHintRef.current.style.display = 'flex';
+            const txtEl = edgeHintRef.current.querySelector('span');
+            if (txtEl) {
+              txtEl.textContent = ratioLabel
+                ? `🎯 Bắt chuẩn ${ratioLabel} — Nhấp để đặt điểm`
+                : 'Nhấp để đặt điểm phụ trên cạnh này';
+            }
+          }
+          if (statusTextRef.current) {
+            statusTextRef.current.textContent = ratioLabel
+              ? `Bắt chuẩn ${ratioLabel}`
+              : 'Bắt điểm cạnh: Nhấp để tạo điểm phụ trên cạnh';
+          }
+        } else {
+          hoveredEdgeHitRef.current = null;
+          if (hoverMarkerMeshRef.current) hoverMarkerMeshRef.current.visible = false;
+          if (edgeHintRef.current) edgeHintRef.current.style.display = 'none';
         }
-        return;
+      } else {
+        hoveredEdgeHitRef.current = null;
+        if (hoverMarkerMeshRef.current) hoverMarkerMeshRef.current.visible = false;
+        if (edgeHintRef.current) edgeHintRef.current.style.display = 'none';
       }
     }
 
-    // 2. If clicking on empty ground grid in 'point' tool mode, add new point
+    // 3. Update Live Rubberband Line if drawing segment
+    if (segmentStartPointId && previewLineMeshRef.current) {
+      const startPt = document.points.find((p) => p.id === segmentStartPointId);
+      if (startPt) {
+        let endV: THREE.Vector3;
+        if (activeTargetCoords) {
+          endV = new THREE.Vector3(...activeTargetCoords);
+        } else {
+          const raycaster = new THREE.Raycaster();
+          raycaster.setFromCamera(mouse, camera);
+          const drawPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -startPt.coords[1]);
+          const target = new THREE.Vector3();
+          if (raycaster.ray.intersectPlane(drawPlane, target)) {
+            endV = target;
+          } else {
+            endV = new THREE.Vector3(...startPt.coords);
+          }
+        }
+
+        const pts = [new THREE.Vector3(...startPt.coords), endV];
+        previewLineMeshRef.current.geometry.setFromPoints(pts);
+        previewLineMeshRef.current.computeLineDistances();
+        previewLineMeshRef.current.visible = true;
+      }
+    }
+  };
+
+  // Pointer Down: Record coordinates for clean click detection
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointerDownCoordRef.current = { x: e.clientX, y: e.clientY, time: Date.now() };
+  };
+
+  // Pointer Up: Smart CAD Interactive Click (Only triggers if user didn't drag to orbit!)
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const down = pointerDownCoordRef.current;
+    pointerDownCoordRef.current = null;
+    if (!down) return;
+
+    const dist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+    const duration = Date.now() - down.time;
+    // If user dragged more than 6px or held longer than 600ms, it was an orbit drag, NOT a click!
+    if (dist > 6 || duration > 600) return;
+
+    const nextPointName = (preferred: string[]) => {
+      const existing = new Set(document.points.map((p) => p.name));
+      for (const ch of preferred) {
+        if (!existing.has(ch)) return ch;
+      }
+      return `P${document.points.length + 1}`;
+    };
+
+    // 1. Magnetic Point Click (Connect / Midpoint / Polygon / Perpendicular / Select)
+    const snapPt = findNearestPointScreen(e.clientX, e.clientY);
+    if (snapPt) {
+      if (tool === 'polygon') {
+        if (polygonDraftIds.length >= 3 && polygonDraftIds[0] === snapPt.id) {
+          if (onAddPolygon) onAddPolygon(polygonDraftIds);
+          setPolygonDraftIds([]);
+        } else if (!polygonDraftIds.includes(snapPt.id)) {
+          setPolygonDraftIds((prev) => [...prev, snapPt.id]);
+        }
+        return;
+      }
+
+      if (tool === 'midpoint') {
+        if (!segmentStartPointId) {
+          setSegmentStartPointId(snapPt.id);
+        } else if (segmentStartPointId !== snapPt.id) {
+          const pA = document.points.find((p) => p.id === segmentStartPointId);
+          if (pA) {
+            const midCoords: [number, number, number] = [
+              Math.round(((pA.coords[0] + snapPt.coords[0]) / 2) * 100) / 100,
+              Math.round(((pA.coords[1] + snapPt.coords[1]) / 2) * 100) / 100,
+              Math.round(((pA.coords[2] + snapPt.coords[2]) / 2) * 100) / 100,
+            ];
+            const name = nextPointName(['M', 'N', 'I', 'K', 'E', 'F', 'P', 'Q']);
+            onAddPoint({ id: `pt_${name}_${Date.now()}`, name, coords: midCoords, color: '#10b981', size: 0.11 });
+          }
+          setSegmentStartPointId(null);
+          if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+        }
+        return;
+      }
+
+      if (tool === 'perpendicular') {
+        setSegmentStartPointId(snapPt.id);
+        return;
+      }
+
+      if (tool === 'segment' || tool === 'pen' || segmentStartPointId !== null) {
+        if (!segmentStartPointId) {
+          setSegmentStartPointId(snapPt.id);
+        } else {
+          if (segmentStartPointId !== snapPt.id) {
+            onAddSegment(segmentStartPointId, snapPt.id);
+          }
+          setSegmentStartPointId(null);
+          if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+        }
+        return;
+      }
+
+      onSelectElement(snapPt.id, 'point');
+      return;
+    }
+
+    // 2. Magnetic Edge Click: Automatically create Auxiliary / Midpoint M and connect!
+    const edgeHit = hoveredEdgeHitRef.current;
+    if (edgeHit) {
+      const assignedName = nextPointName(['M', 'N', 'P', 'Q', 'K', 'H', 'E', 'F']);
+      const newPointId = `pt_${assignedName}_${Date.now()}`;
+      const newPoint: GeometryPoint = {
+        id: newPointId,
+        name: assignedName,
+        coords: edgeHit.point,
+        color: edgeHit.ratioLabel?.includes('Trung điểm') ? '#10b981' : '#f59e0b',
+        size: 0.11,
+      };
+
+      onAddPoint(newPoint);
+
+      if (tool === 'polygon') {
+        setPolygonDraftIds((prev) => [...prev, newPointId]);
+        return;
+      }
+
+      if (segmentStartPointId && segmentStartPointId !== newPointId) {
+        onAddSegment(segmentStartPointId, newPointId);
+        setSegmentStartPointId(null);
+        if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+      } else if (tool === 'segment' || tool === 'pen') {
+        setSegmentStartPointId(newPointId);
+      }
+      return;
+    }
+
+    // 3. Perpendicular Drop Tool: Click a 3D Face to drop SH ⊥ (Face)
+    if (tool === 'perpendicular' && segmentStartPointId && polygonsGroupRef.current.children.length > 0) {
+      const container = containerRef.current;
+      const camera = cameraRef.current;
+      if (container && camera) {
+        const rect = container.getBoundingClientRect();
+        const mouse = new THREE.Vector2(
+          ((e.clientX - rect.left) / rect.width) * 2 - 1,
+          -((e.clientY - rect.top) / rect.height) * 2 + 1
+        );
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera(mouse, camera);
+        const polyMeshes = polygonsGroupRef.current.children.filter(
+          (o) => o instanceof THREE.Mesh && o.userData?.type === 'polygon'
+        );
+        const hits = raycaster.intersectObjects(polyMeshes, false);
+        const srcPt = document.points.find((p) => p.id === segmentStartPointId);
+        if (hits.length > 0 && srcPt) {
+          const hitFaceId = hits[0].object.userData?.id;
+          const polyDoc = document.polygons.find((pl) => pl.id === hitFaceId);
+          if (polyDoc && polyDoc.vertexIds.length >= 3) {
+            const pts3 = polyDoc.vertexIds
+              .map((vid) => document.points.find((p) => p.id === vid))
+              .filter(Boolean) as GeometryPoint[];
+            if (pts3.length >= 3) {
+              const p0 = new Point3D('p0', 'p0', ...pts3[0].coords);
+              const p1 = new Point3D('p1', 'p1', ...pts3[1].coords);
+              const p2 = new Point3D('p2', 'p2', ...pts3[2].coords);
+              const plane = Plane3D.fromThreePoints(p0, p1, p2, 'perp_plane', 'Plane');
+              const srcP3 = new Point3D(srcPt.id, srcPt.name, ...srcPt.coords);
+              const proj = plane.projectPoint(srcP3);
+              const hName = nextPointName(['H', 'O', 'K', 'I']);
+              const hId = `pt_${hName}_${Date.now()}`;
+              onAddPoint({
+                id: hId,
+                name: hName,
+                coords: [
+                  Math.round(proj.x * 100) / 100,
+                  Math.round(proj.y * 100) / 100,
+                  Math.round(proj.z * 100) / 100,
+                ],
+                color: '#ef4444',
+                size: 0.11,
+              });
+              onAddSegment(srcPt.id, hId, true, '#ef4444');
+              setSegmentStartPointId(null);
+              if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Raycast onto 3D Faces FIRST, then Ground Grid if in 'point' tool mode
     if (tool === 'point') {
+      const container = containerRef.current;
+      const camera = cameraRef.current;
+      if (!container || !camera) return;
+
+      const rect = container.getBoundingClientRect();
+      const mouse = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(mouse, camera);
+
+      const polyMeshes = polygonsGroupRef.current.children.filter(
+        (o) => o instanceof THREE.Mesh && o.userData?.type === 'polygon'
+      );
+      const faceHits = polyMeshes.length > 0 ? raycaster.intersectObjects(polyMeshes, false) : [];
+
+      if (faceHits.length > 0) {
+        const pt = faceHits[0].point;
+        const assignedName = nextPointName(Array.from('MNPIKHEFGABCD'));
+        onAddPoint({
+          id: `p_${Date.now()}`,
+          name: assignedName,
+          coords: [Math.round(pt.x * 100) / 100, Math.round(pt.y * 100) / 100, Math.round(pt.z * 100) / 100],
+          color: '#3b82f6',
+          size: 0.11,
+        });
+        return;
+      }
+
       const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
       const targetVec = new THREE.Vector3();
       const intersection = raycaster.ray.intersectPlane(groundPlane, targetVec);
 
       if (intersection) {
-        // Snap to nearest 0.5 grid unit
         const snapX = Math.round(intersection.x * 2) / 2;
         const snapZ = Math.round(intersection.z * 2) / 2;
+        const assignedName = nextPointName(Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
 
-        // Auto-assign next alphabet letter
-        const existingNames = new Set(document.points.map((p) => p.name));
-        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-        let assignedName = 'P';
-        for (const letter of alphabet) {
-          if (!existingNames.has(letter)) {
-            assignedName = letter;
-            break;
-          }
-        }
-
-        const newPoint: GeometryPoint = {
+        onAddPoint({
           id: `p_${Date.now()}`,
           name: assignedName,
           coords: [snapX, 0, snapZ],
           color: '#3b82f6',
-          size: 0.12,
-        };
+          size: 0.11,
+        });
+      }
+      return;
+    }
 
-        onAddPoint(newPoint);
+    // 5. Raycast on Solid Faces (Select mode)
+    if (tool === 'select' && polygonsGroupRef.current.children.length > 0) {
+      const container = containerRef.current;
+      const camera = cameraRef.current;
+      if (!container || !camera) return;
+
+      const rect = container.getBoundingClientRect();
+      const mouse = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(mouse, camera);
+
+      const polyMeshes = polygonsGroupRef.current.children.filter(
+        (o) => o instanceof THREE.Mesh && o.userData?.type === 'polygon'
+      );
+      const polyIntersects = raycaster.intersectObjects(polyMeshes, false);
+      if (polyIntersects.length > 0) {
+        const clickedMesh = polyIntersects[0].object as THREE.Mesh;
+        if (clickedMesh.userData?.id) {
+          onSelectElement(clickedMesh.userData.id, 'face');
+          return;
+        }
       }
-    } else {
-      // Clicked on empty space with select tool -> deselect
-      if (tool === 'select') {
-        onSelectElement(null);
-      }
+    }
+
+    // Clicked in empty space -> Deselect or Cancel start point
+    if (segmentStartPointId) {
       setSegmentStartPointId(null);
+      if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+    } else if (tool === 'select') {
+      onSelectElement(null);
     }
   };
 
-  // Freehand Pen Canvas Drawing logic
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (tool !== 'pen') return;
-    const canvas = freehandCanvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    isDrawingRef.current = true;
-    currentStrokeRef.current = [{ x, y }];
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.strokeStyle = '#ef4444'; // Red pen
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-  };
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawingRef.current || tool !== 'pen') return;
-    const canvas = freehandCanvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    currentStrokeRef.current.push({ x, y });
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.lineTo(x, y);
-    ctx.stroke();
-  };
-
-  const handleMouseUp = () => {
-    if (!isDrawingRef.current || tool !== 'pen') return;
-    isDrawingRef.current = false;
-
-    if (currentStrokeRef.current.length > 1) {
-      onAddStroke({
-        id: `stroke_${Date.now()}`,
-        color: '#ef4444',
-        size: 3,
-        points: [...currentStrokeRef.current],
-      });
-    }
-    currentStrokeRef.current = [];
-  };
-
-  // Sync freehand strokes to canvas
-  useEffect(() => {
-    const canvas = freehandCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    freehandStrokes.forEach((stroke) => {
-      if (stroke.points.length < 2) return;
-      ctx.beginPath();
-      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
-      for (let i = 1; i < stroke.points.length; i++) {
-        ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
-      }
-      ctx.strokeStyle = stroke.color;
-      ctx.lineWidth = stroke.size;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-    });
-  }, [freehandStrokes]);
+  const startPtObj = segmentStartPointId ? document.points.find((p) => p.id === segmentStartPointId) : null;
 
   return (
     <div className="relative w-full h-full select-none overflow-hidden bg-slate-950">
-      {/* 3D WebGL Canvas Container */}
+      {/* 3D WebGL Canvas Viewport */}
       <div
         ref={containerRef}
-        onClick={handleCanvasClick}
+        onPointerMove={handlePointerMove}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUp}
+        onDoubleClick={() => {
+          if (tool === 'polygon' && polygonDraftIds.length >= 3 && onAddPolygon) {
+            onAddPolygon(polygonDraftIds);
+            setPolygonDraftIds([]);
+          }
+        }}
         className={`w-full h-full ${
-          tool === 'orbit'
-            ? 'cursor-grab active:cursor-grabbing'
-            : tool === 'point'
+          segmentStartPointId || tool === 'point' || tool === 'midpoint' || tool === 'polygon' || tool === 'perpendicular'
             ? 'cursor-crosshair'
-            : tool === 'segment'
-            ? 'cursor-pointer'
-            : 'cursor-default'
+            : 'cursor-grab active:cursor-grabbing'
         }`}
       />
 
-      {/* 2D Projected Point Labels (Crisp Typography) */}
+      {/* Floating CAD Guidance Ribbon (When drawing segment, perpendicular, or polygon) */}
+      {(segmentStartPointId || (tool === 'polygon' && polygonDraftIds.length > 0)) && (
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 backdrop-blur-md border border-amber-500/80 text-white px-4 py-2 rounded-2xl shadow-2xl flex items-center space-x-3 text-xs animate-in slide-in-from-top-2">
+          <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping shrink-0" />
+          <span>
+            {tool === 'polygon' && polygonDraftIds.length > 0 ? (
+              <>
+                Đang dựng mặt phẳng/thiết diện ({polygonDraftIds.length} đỉnh): Nhấp đỉnh tiếp theo hoặc nhấp đúp / Enter để tạo mặt!
+              </>
+            ) : tool === 'perpendicular' ? (
+              <>
+                Hạ đường cao từ <strong className="text-rose-400 font-bold">{startPtObj?.name}</strong>: Nhấp vào một mặt phẳng bất kỳ để hạ vuông góc!
+              </>
+            ) : (
+              <>
+                Đang nối từ đỉnh <strong className="text-amber-400 font-bold">{startPtObj?.name || 'đã chọn'}</strong>: Nhấp đỉnh tiếp theo hoặc cạnh bất kỳ!
+              </>
+            )}
+          </span>
+          {tool === 'polygon' && polygonDraftIds.length >= 3 && onAddPolygon && (
+            <button
+              onClick={() => {
+                onAddPolygon(polygonDraftIds);
+                setPolygonDraftIds([]);
+              }}
+              className="px-2.5 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition-colors"
+            >
+              Tạo Mặt
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setSegmentStartPointId(null);
+              setPolygonDraftIds([]);
+              if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
+            }}
+            className="px-2.5 py-0.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white font-bold text-[11px] transition-colors ml-2"
+          >
+            Hủy (Esc)
+          </button>
+        </div>
+      )}
+
+      {/* Zero-Re-Render Edge Hover Hint Bubble */}
+      <div
+        ref={edgeHintRef}
+        style={{ display: 'none' }}
+        className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 bg-slate-900/90 text-amber-300 border border-amber-500/40 px-3 py-1 rounded-xl text-xs font-semibold shadow-lg backdrop-blur-md items-center space-x-1.5 pointer-events-none"
+      >
+        <Dot className="w-4 h-4 text-emerald-400 animate-pulse" />
+        <span>Nhấp để đặt điểm phụ trên cạnh này</span>
+      </div>
+
+      {/* 2D Projected Rigid Labels (Direct GPU Transform, Zero Drift, Zero Lag) */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
-        {projectedLabels.map((lbl) => {
-          if (!lbl.visible) return null;
+        {document.points.map((pt) => {
+          const isSelected = selectedElementId === pt.id;
+          const isStartPoint = segmentStartPointId === pt.id || polygonDraftIds.includes(pt.id);
+
           return (
             <div
-              key={lbl.id}
-              className="absolute font-semibold text-sm px-1.5 py-0.5 rounded shadow-lg backdrop-blur-sm transform -translate-x-1/2 -translate-y-full mb-1"
+              key={pt.id}
+              id={`proj-3d-lbl-${pt.id}`}
+              className={`absolute font-bold text-xs px-2 py-0.5 rounded-md shadow-lg pointer-events-none select-none transition-none will-change-transform ${
+                isStartPoint || isSelected
+                  ? 'ring-2 ring-amber-400 bg-amber-500 text-white font-extrabold z-30 scale-110 shadow-amber-500/50'
+                  : 'bg-slate-900/85 text-slate-100 border border-slate-700/80 z-10'
+              }`}
               style={{
-                left: `${lbl.x}px`,
-                top: `${lbl.y - 8}px`,
-                backgroundColor: 'rgba(15, 23, 42, 0.85)',
-                color: lbl.color,
-                border: `1px solid ${lbl.color}66`,
+                display: 'none',
+                transform: 'translate3d(0px, 0px, 0) translate(-50%, -100%)',
+                color: isStartPoint || isSelected ? '#ffffff' : pt.color || '#38bdf8',
               }}
             >
-              {lbl.name}
+              {pt.name}
             </div>
           );
         })}
+
+        {/* Unfolded Face Vertices Labels */}
+        {unfoldFactor > 0 &&
+          polyhedron &&
+          polyhedron.computeUnfoldedFaces(rootFaceId, unfoldFactor).flatMap((uf) =>
+            uf.vertices.map((v) => (
+              <div
+                key={`unfold-${v.id}`}
+                id={`proj-3d-unfold-lbl-${v.id}`}
+                className="absolute font-bold text-xs px-1.5 py-0.5 rounded shadow-lg pointer-events-none select-none bg-slate-900/90 text-primary-400 border border-primary-500/60 z-10 will-change-transform transition-none"
+                style={{
+                  display: 'none',
+                  transform: 'translate3d(0px, 0px, 0) translate(-50%, -100%)',
+                }}
+              >
+                {v.label}
+              </div>
+            ))
+          )}
       </div>
 
-      {/* Freehand 2D Annotation Overlay Canvas */}
-      <canvas
-        ref={freehandCanvasRef}
-        width={containerRef.current?.clientWidth || 1000}
-        height={containerRef.current?.clientHeight || 800}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        className={`absolute inset-0 ${
-          tool === 'pen' ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
-        }`}
-      />
-
-      {/* Mode hint indicator */}
-      <div className="absolute bottom-4 left-4 bg-slate-900/90 backdrop-blur-md border border-slate-700/60 rounded-lg px-3 py-1.5 text-xs text-slate-300 flex items-center space-x-2 shadow-md">
-        <span className="w-2 h-2 rounded-full bg-primary-500 animate-pulse"></span>
-        <span>
-          {tool === 'orbit' && 'Chế độ xoay: Kéo chuột trái để xoay camera 3D, cuộn để phóng to/thu nhỏ.'}
-          {tool === 'select' && 'Chế độ chọn: Nhấp vào điểm, đoạn thẳng hoặc mặt phẳng để xem thông số.'}
-          {tool === 'point' && 'Chế độ vẽ điểm: Nhấp chuột lên mặt phẳng lưới để đặt điểm mới.'}
-          {tool === 'segment' &&
-            (segmentStartPointId
-              ? 'Đang nối: Nhấp điểm thứ 2 để tạo đoạn thẳng.'
-              : 'Chế độ đoạn thẳng: Nhấp điểm đầu tiên.')}
-          {tool === 'pen' && 'Bút vẽ tự do: Vẽ và ghi chú trực tiếp lên bảng dạy học.'}
+      {/* Bottom Information Status Bar */}
+      <div className="absolute bottom-3 left-4 bg-slate-900/90 backdrop-blur-md border border-slate-700/60 rounded-xl px-3 py-1.5 text-xs text-slate-300 flex items-center space-x-2.5 shadow-md select-none">
+        <span className="w-2 h-2 rounded-full bg-primary-500 animate-pulse" />
+        <span ref={statusTextRef} className="font-medium text-slate-200">
+          {tool === 'midpoint'
+            ? 'Trung điểm 3D: Nhấp vào cạnh bất kỳ (hoặc 2 đỉnh) để dựng trung điểm M tức thì'
+            : tool === 'perpendicular'
+            ? 'Hạ đường vuông góc: Nhấp 1 đỉnh rồi nhấp mặt phẳng đáy để dựng đường cao SH'
+            : tool === 'polygon'
+            ? 'Dựng Mặt phẳng / Thiết diện 3D: Nhấp chọn 3+ đỉnh rồi bấm Enter hoặc Tạo Mặt'
+            : tool === 'point'
+            ? 'Đặt điểm 3D: Nhấp lên mặt khối, cạnh khối (tự bắt 1/2, 1/3) hoặc lưới đáy'
+            : tool === 'segment' || tool === 'pen'
+            ? 'Bút nối 3D: Nhấp 2 đỉnh hoặc cạnh bất kỳ để nối đoạn thẳng'
+            : 'Xoay 3D: Kéo để xoay 360°, cuộn để thu phóng, nhấp đỉnh để nối trực tiếp'}
         </span>
       </div>
     </div>

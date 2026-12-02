@@ -1,5 +1,5 @@
-import { Point3D } from "./Point3D.ts";
-import { Vector3, EPSILON } from "./Vector3.ts";
+import { Point3D } from "./Point3D.js";
+import { Vector3, EPSILON } from "./Vector3.js";
 
 /**
  * 3D Infinite Line represented by a point and a direction vector.
@@ -49,6 +49,22 @@ export class Line3D {
     const projectionLength = toPoint.dot(this.direction);
     const projPos = this.point.position.add(this.direction.multiply(projectionLength));
     return new Point3D(id, label, projPos.x, projPos.y, projPos.z);
+  }
+
+  public angleWithLine(other: Line3D): number {
+    const cosTheta = Math.abs(this.direction.dot(other.direction));
+    return Math.acos(Math.min(1, cosTheta)); // Radians [0, PI/2]
+  }
+
+  public distanceToLine(other: Line3D): number {
+    const cross = this.direction.cross(other.direction);
+    const mag = cross.magnitude();
+    if (mag < EPSILON) {
+      // Parallel lines
+      return this.distanceToPoint(other.point);
+    }
+    const diff = other.point.position.subtract(this.point.position);
+    return Math.abs(diff.dot(cross)) / mag;
   }
 
   public toJSON() {

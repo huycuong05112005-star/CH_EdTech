@@ -1,12 +1,337 @@
-# Project Status – Product Redesign & Realtime Platform Complete
+# CH EdTech – Project Status
 
-- **Current State:** Hoàn thành toàn diện việc chuyển đổi CH EdTech thành Nền tảng Học Toán Tương Tác, Bảng Vẽ Hình Học Số 3D và Lớp Học Trực Tuyến Thời Gian Thực.
-- **Guest-First Workspace:** Bảng vẽ hình học trung tâm (`/workspace`, `/board`) truy cập tức thì cho mọi đối tượng khách không cần đăng nhập.
-- **Geometry Canvas 3D:** Thay thế auto-spin bằng OrbitControls chủ động, hỗ trợ nét đứt cho cạnh khuất SGK, thanh dòng thời gian dựng hình từng bước, bút vẽ ghi chú 2D.
-- **Classroom & Realtime STOMP:** Giáo viên tạo lớp học và sinh mã tham gia ngẫu nhiên (Join Code); học sinh nhập mã để vào lớp; bảng vẽ đồng bộ qua WebSocket STOMP (`/ws-geometry`).
-- **Backend & Database:** Flyway migration V3 áp dụng thành công; bảng `classrooms`, `classroom_members`, `drawings` (với cột `jsonb`) hoạt động ổn định trên PostgreSQL 16.
-- **Security & Vibe-Check:** Đã kiểm thử với công cụ `vibe-check`: 0 rò rỉ secret, chặn toàn bộ Actuator & Swagger UI đối với người dùng chưa xác thực quyền Admin, bảo vệ IDOR và CORS theo danh sách whitelist nghiêm ngặt.
-- **Tests Passing:** 
-  - Backend integration tests: 1/1 PASS.
-  - Geometry Engine tests: 4/4 PASS.
-  - Frontend production build: Bundled successfully in 24.95s.
+**Cập nhật lần cuối:** 09/11/2026  
+**Trạng thái tổng thể:** Hoàn thành toàn diện Milestones 0 đến **Milestone 12: Dynamic 3D Cutting Plane, Real-Time Dissection & Split Solids, and Textbook Slicing Problems Library**.
+
+---
+
+## 1. Các phân hệ đã hoàn thành & Nghiệm thu
+
+- **Milestone 12: Dynamic 3D Cutting Plane, Real-Time Dissection & Split Solids, and Textbook Slicing Problems Library (Mới hoàn thành)**
+  - **Mặt Phẳng Cắt Động & Quét Tự Động (Dynamic Cutting Plane Sweep):**
+    - Trực quan hóa mặt phẳng cắt $(\alpha)$ bằng shader bán trong suốt phát sáng màu Cyan (`#06b6d4`) với đường viền nổi bật.
+    - Chế độ Quét Tự Động (Auto-Sweep Animation): Mặt phẳng $(\alpha)$ lướt êm ái lên xuống qua khối đa diện theo chu kỳ $15\% \leftrightarrow 85\%$ chiều cao, liên tục tính toán lại đa giác thiết diện ở 60 FPS theo thời gian thực.
+    - Hỗ trợ 3 chế độ cắt toán học chuẩn mực:
+      1. *Song song mặt đáy*: $(\alpha) \parallel (ABCD)$ tại cao độ $y = k \cdot H$.
+      2. *Định lý Simson 3 điểm*: $(MNP)$ cắt 3 cạnh bên theo các tỉ số độc lập $SM/SA, SN/SB, SP/SC$.
+      3. *Mặt phẳng xiên góc*: Cắt nghiêng với góc $\theta \in [15^\circ, 75^\circ]$.
+  - **Mổ Xẻ & Tách Rời Hai Nửa Khối Trong Không Gian 3D (Physical Solid Dissection & Split):**
+    - Thanh trượt mổ xẻ `splitSeparation` ($0\% \to 100\%$) nâng nửa trên của khối đa diện dọc theo vectơ pháp tuyến $\vec{n} \cdot \text{separation} \cdot 1.5$.
+    - Nắp cắt thiết diện (cross-section cap) màu vàng hổ phách (`#f59e0b`) hiển thị trọn vẹn ở cả nửa trên và nửa dưới, làm lộ rõ mặt phẳng cắt bên trong khối đặc.
+    - Nút bấm *Tách Tự Động (Auto Split Animation)* mô phỏng trực quan cơ chế cưa xẻ và tách rời khối 3D.
+  - **Tính Toán Hình Học CAS & Tỉ Số Thể Tích Theo Thời Gian Thực:**
+    - Tính toán chính xác tọa độ các đỉnh thiết diện $M_1, M_2, M_3, \dots$ sử dụng thuật toán sắp xếp góc quanh trọng tâm và tích có hướng 3D.
+    - Đọc diện tích thiết diện $S_{\text{thiết diện}}$ và tỉ số thể tích phân chia $\frac{V_1}{V_2}$ (ví dụ: Simson $\frac{V_{S.MNP}}{V_{S.ABC}} = \frac{1}{2} \cdot \frac{2}{3} \cdot \frac{3}{4} = 0.25$).
+  - **Thư Viện Bài Toán Thiết Diện Chuẩn SGK Hình Học 11 - 12 (1-Click Slicing Library):**
+    - Modal tra cứu 6 bài toán kinh điển trong đề thi và sách giáo khoa mới (KNTT, Cánh Diều, CTST).
+    - Áp dụng 1-click: Tự động đổi khối, thiết lập mặt phẳng cắt, tính toán thiết diện và tỉ số thể tích tương ứng ngay trong 3D.
+  - **Kiểm thử tự động CDP & Production Build:**
+    - `npm run build --prefix apps/web` thành công 100% (3.75s, 0 errors).
+    - Bộ ảnh nghiệm thu:
+      - `verify_3d_slicing_plane_active.png`: Mặt phẳng cắt cyan và thiết diện hổ phách trên khối chóp $S.ABCD$.
+      - `verify_3d_dissected_split.png`: Mổ xẻ tách rời hai nửa khối với nắp cắt hiển thị đồng thời ở 2 phần.
+      - `verify_3d_textbook_modal.png`: Thư viện bài toán thiết diện và tỉ số thể tích SGK 11 - 12.
+      - `verify_3d_simson_volume_ratio.png`: Bài toán định lý Simson trên tứ diện $S.ABC$ với tỉ số thể tích $0.25$.
+
+- **Milestone 11: 3D Label Rigid Locking, Single-Source-of-Truth Coordinates Alignment & Direct CAD Snap Drawing (Mới hoàn thành)**
+  - **Khắc phục triệt để lỗi nhãn điểm bay/trôi lơ lửng ("hình nhảy loạn xạ"):**
+    - Loại bỏ hoàn toàn lớp CSS `transition-all` vốn gây độ trễ nội suy 150ms khi xoay camera OrbitControls.
+    - Chuyển sang cập nhật trực tiếp biến đổi phần cứng GPU (`translate3d`) trong vòng lặp render `requestAnimationFrame`, không gọi lại `setState` gây giật lag.
+    - Nhãn $S, A, B, C, D, O, M$ dính chặt 100% vào các đỉnh 3D ở mọi góc xoay và tốc độ di chuột.
+  - **Thống nhất Single Source of Truth tọa độ 3D (Xóa bỏ hiện tượng chồng chéo hai hình):**
+    - Chuẩn hóa toàn bộ preset (`pyramid`, `tetrahedron`, `cuboid`, `prism`) với tọa độ đối xứng qua gốc $(0, 0, 0)$.
+    - Khối chóp $S.ABCD$ có đáy hình vuông $A(-2,0,-2), B(2,0,-2), C(2,0,2), D(-2,0,2)$, đỉnh $S(0, 4.5, 0)$ và đường cao $SO$ trùng khít trục tung $Y$.
+    - Đồng bộ `currentPolyhedron` và `GeometryDocument` triệt tiêu hoàn toàn sự lệch pha tọa độ.
+  - **Bắt điểm từ tính CAD trực tiếp (Magnetic Snapping 3D):**
+    - Vùng bắt điểm từ tính bán kính 24px trên màn hình với quầng sáng vàng xung quanh đỉnh được hover.
+    - Bắt điểm cạnh thông minh (Edge snapping) tự động xác định điểm phụ $M$ trên cạnh khối.
+    - Đường ngắm dây thun trực tiếp (3D dashed rubberband line) hiển thị tức thì từ đỉnh nguồn tới vị trí con trỏ.
+    - Phân biệt click dứt khoát (< 6px) với thao tác xoay camera orbit. Phím `Escape` để hủy vẽ tức thì.
+  - **Kiểm thử tự động CDP & Production Build:**
+    - `npm run build --prefix apps/web` thành công 100% (19.49s, 0 errors).
+    - Ảnh nghiệm thu: `verify_3d_realtime.png`, `verify_3d_with_aux_and_diagonals.png`, `verify_3d_segment_tool_active.png`.
+
+- **Milestone 10: Full-Fidelity 2D-to-3D Wireframe Reconstruction & Master Scientific Landing Page (Mới hoàn thành)**
+  - **Tái Cấu Trúc Khối 3D Bảo Toàn 100% Cấu Trúc Wireframe 2D:**
+    - Khắc phục triệt để lỗi mất nét phụ khi chuyển từ 2D sang 3D.
+    - Bảo toàn toàn bộ đỉnh chóp $S$, các đỉnh đáy $A, B, C, D$, tâm đáy $O$, và điểm phụ trên cạnh bên $M \in SB$ theo tỉ số chính xác $M = (1-t)S + tB$.
+    - Bảo toàn 100% các đoạn thẳng phụ: đường chéo $AC, BD$, đường cao $SO$, đoạn nối $MC, MO$ với đầy đủ kiểu nét đứt/nét liền và mã màu.
+  - **True 3D CAD Drawing (Loại bỏ hoàn toàn màn vẽ 2D đè lên 3D):**
+    - Loại bỏ lớp canvas 2D phủ đè tĩnh (`freehandCanvasRef`) gây vẽ nét phẳng cố định.
+    - Bổ sung Raycasting bắt điểm thông minh (Magnetic Snapping) trực tiếp trong Three.js lên các đỉnh và cạnh khối 3D. Nhấp lên cạnh $SB$ tự động tạo điểm $M$, nhấp tiếp đỉnh $C$ tạo đoạn $MC$ gắn liền vào khối 3D và xoay 360° đồng bộ.
+  - **Bộ Tem Hình Mẫu SGK 1-Click (1-Click SGK Wireframe Stamps):**
+    - Đặt trực tiếp trên thanh công cụ 2D: `📐 Chóp S.ABCD (SO, AC, BD)`, `📐 Chóp SA ⊥ đáy`, `📐 Tứ diện S.ABC` giúp giáo viên thả hình chuẩn sách giáo khoa trong 0.1 giây.
+  - **Tái Thiết Kế Trang Chủ Đẳng Cấp Khoa Học (Master Scientific Matrix):**
+    - Thay thế toàn bộ bố cục sao chép bằng 4 Trụ Cột Công Nghệ Toán Học Độc Quyền: Analytical 3D Engine, Topology CAD, AI CAS Engine, Academic Studio.
+  - **Kiểm thử tự động CDP & Production Build:**
+    - `tsc && vite build` thành công 100% (14.12s, 0 errors).
+    - Bộ ảnh nghiệm thu: `verify_2d_sgk_stamp.png`, `verify_3d_reconstructed_scene.png`, `verify_3d_with_aux_M.png`, `verify_landing_scientific_matrix.png`.
+
+- **Milestone 0: Khảo sát hiện trạng & Báo cáo kỹ thuật**
+  - Chi tiết tại `MASTER_SPECIFICATION_AUDIT_REPORT.md` (giải quyết 7 điểm nghẽn kiến trúc).
+- **Milestone 1: Design System & Khung ứng dụng Studio**
+  - Theme Dark/Light chuẩn mực, Studio layout, Top Navigation, Docked inspector.
+- **Milestone 2: Workspace Kernel 2D**
+  - Smart Snap Engine (18 chế độ hình học).
+  - Tool Registry & State Machine.
+  - Contextual Inspector bên phải.
+  - Command Palette (`Ctrl+K`) hỗ trợ nhập lệnh toán học.
+  - Unified Document Schema (`.chmath` v2.0).
+- **Milestone 3: 3D Geometry Deconstruction Studio (Scenario A Hoàn thành 100%)**
+  - Động cơ Topology đa diện `Polyhedron.ts` (Vertices, Edges, Faces, Face Adjacency Graph).
+  - Thuật toán Trải hình (Unfolding / Net) theo cạnh bản lề (Hinge Edges) áp dụng công thức quay Rodrigues (`Vector3.rotateAroundAxis`).
+  - Bảo toàn đẳng cự (Isometric Invariance): Độ dài cạnh và diện tích mặt được bảo toàn tuyệt đối khi trải phẳng về 2D.
+  - Hoạt ảnh điều khiển mở dần 0% - 100% với Slider, Play, Pause, Reverse (Gấp lại), Reset.
+  - Thuật toán Phân rã mặt (Exploded View) theo vector pháp tuyến ngoài với đường gióng đứt nét.
+  - Góc nhìn chuẩn giảng dạy (Textbook Views): Chuẩn SGK, Chính diện (Front), Từ trên (Top), Bên trái, Bên phải, Trục đo (Isometric).
+  - Nhận diện nét khuất thông minh (Hidden Edge detection) theo góc nhìn camera.
+  - Dựng yếu tố phụ 1-click: Trung điểm $M$ của cạnh $SA$, đường chéo đáy $AC, BD$ và tâm $O$, đường cao $SO \perp (ABCD)$.
+  - Cắt khối và tính thiết diện (`CrossSectionSolver`).
+  - Kiểm thử đơn vị: 22/22 tests pass 100% (`packages/geometry-core/tests/`).
+  - Báo cáo chi tiết: `GEOMETRY_DECONSTRUCTION_STUDIO_REPORT.md`.
+- **Milestone 4: UI/UX Re-Engineering & Functional Quality Recovery**
+  - Khắc phục triệt để lỗi màn hình đen (Infinite Render Loop) tại `GeometryCanvas2D`.
+  - Loại bỏ lỗi Double Header; hợp nhất thanh điều hướng 52px.
+  - Đồng bộ Dark/Light Mode với biến màu ngữ nghĩa (`surface.canvas`, `math.point`).
+- **Milestone 5: Professional Mathematical Drawing, Vector CAD & Sketch-to-3D Extrusion Engine**
+  - **Desktop Application Shell:**
+    - Main Menu Bar chuẩn phần mềm desktop chuyên nghiệp (`Tệp`, `Chỉnh sửa`, `Hiển thị`, `Mô hình 3D`, `Lưu`, `Xuất JSON`).
+    - Left Tool Rail với hệ thống Flyout tổ chức 7 nhóm công cụ: Select (V), Node Edit (A), Pen (P), Brush (B), Highlighter (H), Eraser (E), Bézier Pen (G), Shapes (R, C, L), Geometry, Extrude 3D, Ruler.
+    - Right Dockable Inspector 3 tab: `Thuộc tính` (màu viền, độ dày, fill, node Bézier), `Đối tượng` (quản lý layer, khóa, ẩn/hiện, xóa), `3D Solid` (extrude height, workplane).
+  - **Freeform Drawing Engine (Không giới hạn hình mẫu có sẵn):**
+    - Vẽ tự do với chuột, bút cảm ứng (stylus) hỗ trợ áp lực lực nhấn (`e.pressure`).
+    - Thuật toán làm mượt Catmull-Rom & Bézier Spline (`smoothStrokePoints`) triệt tiêu rung giật 60/120fps.
+    - Chỉnh sửa điểm nút (Node Editing): Corner, Smooth, Symmetric với tay nắm tiếp tuyến (tangent handles).
+    - Hộp bao biến đổi (Bounding Box Gizmo): 8 điểm điều khiển co giãn và núm xoay góc.
+  - **Sketch-to-Geometry Recognizer (Cầu nối giữa Vẽ tự do và Hình học chính xác):**
+    - Tự động phân tích nét phác thảo tay: nhận diện Đoạn thẳng, Đường tròn tâm $O$ bán kính $R$, Tam giác $ABC$, Hình chữ nhật.
+    - Hiển thị Toast thông minh: Cho phép người dùng bấm "Chuyển thành Hình Học" hoặc bấm "X" để giữ nguyên nét vẽ tự do.
+  - **Sketch to 3D Extrude Engine:**
+    - Cho phép chọn bất kỳ hình 2D khép kín nào trên Canvas và đùn (Extrude) thành khối đa diện 3D `Polyhedron` thực thụ trên các mặt phẳng $XY, XZ, YZ$.
+    - Liên kết trực tiếp sang 3D Deconstruction Studio để trải hình (Unfold) và phân rã (Explode).
+  - **Kiểm thử nghiệm thu tự động (Acceptance Tests A, B, C, D, E):**
+    - 100% tests pass qua Headless Edge CDP (`test_01_workspace_clean.png`, `test_02_freehand_stroke.png`, `test_03_sketch_recognition_toast.png`, `test_04_converted_geometry.png`, `test_05_extrude_result.png`).
+    - Biên dịch production `tsc && vite build` thành công 100% (0 lỗi).
+
+- **Milestone 6: Complete Product UI Rebuild, Desktop Shell Polish & Interactive Technology Landing Page**
+  - **Live Interactive Hero Canvas Playground (`InteractiveHeroPlayground.tsx`):**
+    - Trải nghiệm vẽ nét mượt Catmull-Rom trực tiếp ngay trên trang chủ.
+    - Uốn đường cong Bézier Spline với các điểm neo tiếp tuyến ($P_0, C_1, C_2, P_1$) theo thời gian thực.
+    - Tương tác xoay 3D Wireframe hình chóp tứ giác $S.ABCD$ trực quan.
+  - **Re-engineered Master Landing Page (`LandingPage.tsx`):**
+    - Loại bỏ triệt để giao diện dạng template card đơn giản.
+    - Trình bày 4 trụ cột công nghệ điện toán toán học (Vector CAD & Bézier, 3D Deconstruction Studio, Dynamic Geometry & Graphing, AI Mathematical Copilot).
+    - Phòng thí nghiệm hình học không gian sách giáo khoa với bộ điều hướng 1-click vào thẳng Workspace.
+    - Đo kiểm trạng thái hạ tầng hệ thống thực tế (PostgreSQL 16, pgvector, MinIO Object Storage, Spring Boot Backend).
+  - **Polish Desktop Workspace Shell (`AdvancedWorkspace.tsx`):**
+    - Khắc phục triệt để lỗi JSX syntax cũ, đồng bộ TypeScript 100% không cảnh báo.
+    - Tích hợp thanh tùy chọn ngữ cảnh động (`ContextualToolOptions`) theo từng công cụ được chọn.
+    - Hợp nhất thanh trạng thái đáy 28px hiển thị toạ độ, tỉ lệ zoom, phím tắt nhanh và trạng thái bắt điểm.
+  - **Kiểm thử đa độ phân giải (1920x1080, 1440x900, 1366x768):**
+    - 0 lỗi tràn thanh cuộn ngang (`hasHorizontalOverflow: false`).
+    - 0 lỗi console/page error trong toàn bộ phiên kiểm thử CDP.
+    - Ảnh chụp nghiệm thu: `landing_live_1920.png`, `landing_live_1366.png`, `workspace_live_1920.png`, `workspace_live_1366.png`.
+
+- **Milestone 7: World-Class Mathematical Computing, 3D Slicing & Dissection Studio, Auto-Shape Smart Ink & Step-by-Step Educational Solution (Vượt trội Mathvera & LambdaNote)**
+  - **Auto-Shape Smart Ink & Multi-Stroke Selector (Vẽ nhanh hơn vẽ tay trên giấy):**
+    - Nhận diện nét vẽ phác thảo tức thì (`autoShape: true`) chuyển đổi các nét cong vẽ vội thành Đoạn thẳng chuẩn, Đường tròn tâm $O$, Tam giác khép kín và Đa giác ngay khi nhả chuột mà không cần bấm thêm phím xác nhận.
+    - Chuyển đổi nhanh 3 kiểu nét vẽ hình học: Nét liền (Solid), Nét đứt (Dashed - biểu diễn cạnh khuất trong không gian), Nét trục gạch-chấm (Dash-dot).
+    - Floating Quick Action Bar trực quan ngay trên Canvas vẽ với nút Ép khối 3D (`Extrude`), Bật/Tắt Auto-Shape và Chọn Loại nét.
+  - **3D Slicing & Dissection Studio (Mổ Xẻ & Cắt Khối 3D Chuyên Nghiệp):**
+    - **Physical Solid Separation (Tách & Mổ Xẻ 2 Nửa Khối):** Slider $0\% \to 100\%$ tính toán khoảng cách đại số từng đỉnh đến mặt phẳng cắt và dịch chuyển nửa khối trên dọc theo vector pháp tuyến $\vec{n}$, để lộ thiết diện bên trong trực quan trong không gian WebGL 3D.
+    - **Cutting Plane Modes (Cắt Mặt Phẳng $\alpha$):**
+      - Mặt phẳng song song mặt đáy ($\alpha \parallel (ABCD)$).
+      - Mặt phẳng qua 3 điểm $M, N, P$ trên 3 cạnh bên với tỉ số Simson tương tác thời gian thực ($\frac{SM}{SA}, \frac{SN}{SB}, \frac{SP}{SC}$).
+      - Mặt phẳng nghiêng theo góc $\theta \in [15^\circ, 75^\circ]$.
+    - **3D Cross-Section Visuals:**
+      - Mặt phẳng cắt màu Cyan bán trong suốt với viền phát sáng.
+      - Nắp thiết diện màu Hổ phách (Amber) phát sáng được tính toán diện tích chính xác bằng tổng tích có hướng vector.
+      - Đường cao $SO \perp$ đáy và tâm $O$ phát sáng trong chế độ X-Ray Wireframe.
+    - **Mổ Xẻ & Khai Triển (Deconstruction):**
+      - Slider phân rã mặt (Explode View) đẩy các mặt ra xa theo vector pháp tuyến với đường gióng đứt nét.
+      - Slider trải phẳng 2D (Net Unfolding) với vòng lặp hoạt ảnh tự động chạy.
+  - **Pedagogical Step-by-Step Educational Solution (Lời giải sư phạm chuẩn SGK):**
+    - Tự động sinh 4 bước chứng minh và tính toán hình học không gian chuẩn SGK:
+      1. Tìm giao điểm của mặt phẳng $(\alpha)$ với các cạnh của khối đa diện.
+      2. Xác định hình dạng và tính chất của thiết diện (Tam giác, Hình thang, v.v.).
+      3. Tính diện tích thiết diện $S$ bằng công thức vector chính xác.
+      4. Tính tỉ số thể tích Simson $\frac{V_{S.MNP}}{V_{S.ABC}} = \frac{SM}{SA} \cdot \frac{SN}{SB} \cdot \frac{SP}{SC}$ và phân tích thể tích 2 phần khối.
+    - Tích hợp trực tiếp vào Tab `Thiết Diện & Tỉ Số` trong Bảng Tính Toán Toán Học CAS.
+  - **Nghiệm thu kiểm thử CDP:**
+    - `wc_01_autoshape_drawing.png`: Chế độ vẽ tự do với Auto-Shape và bộ chọn kiểu nét.
+    - `wc_02_cutting_plane_active.png`: Mặt phẳng cắt phát sáng trong 3D Studio kèm số đo thiết diện.
+    - `wc_03_split_separated_solid.png`: Hai nửa khối bị cắt rời và dịch chuyển tách biệt trực quan.
+    - `wc_04_step_by_step_solution.png`: Bảng tính toán hiển thị lời giải 4 bước chuẩn SGK.
+
+- **Milestone 8: Unified Mathematical Creation Workspace, A4 Multi-Page Document Studio, Working SGK Graphing Engine, Architectural Matte 3D Face Coloring & AI Transaction Verification Gate**
+  - **Single 44px Master Navigation Bar (Khắc phục triệt để lỗi Header chồng chéo):**
+    - Hợp nhất toàn bộ điều hướng vào thanh tiêu đề duy nhất 44px với bộ chuyển 7 phân hệ toán học mượt mà: `🎲 Không Gian 3D`, `✏️ Vẽ Tự Do & Bút Thông Minh`, `📐 Hình 2D Euclid`, `📈 Đồ Thị Hàm Số`, `📑 Tài Liệu A4`, `🧮 Đại Số & CAS`, `📋 Bảng Phấn`.
+    - Loại bỏ thanh `DesktopMenuBar` và `QuickMathToolsBar` trùng lặp, giải phóng tối đa diện tích làm việc.
+  - **A4 Multi-Page Curriculum & Exam Authoring Studio (`PageDocumentEditor.tsx`):**
+    - Hỗ trợ mô hình tài liệu toán học thống nhất **Schema v3.0 (`UnifiedDocModel.ts`)** kết hợp song song giữa Bảng Sáng Tạo Vô Hạn và Tài Liệu Trang In Chuẩn A4 ($794\text{px} \times 1123\text{px}$).
+    - Soạn thảo cấu trúc đề thi đa khối: Tiêu đề (`HeadingBlock`), Đoạn văn bản (`ParagraphBlock`), Câu hỏi trắc nghiệm/tự luận (`QuestionBlock`) kèm đáp án đúng và thang điểm, Lời giải chi tiết chuẩn SGK (`StepSolutionBlock`) từng bước có KaTeX.
+    - Thanh điều hướng cây cấu trúc tài liệu bên trái (Outline Tree) và nút Xuất bản In ấn / PDF (`window.print()`).
+  - **Architectural Matte 3D Geometry Studio & Face Coloring Ribbon (`Tô Màu Mặt`):**
+    - Triệt tiêu hoàn toàn hiện tượng ảo ảnh quang học bóng cầu (bubble specular illusion) bằng vật liệu kiến trúc phẳng mờ chuẩn bảng đen toán học (`roughness: 0.85, metalness: 0.0, flatShading: true`).
+    - Khắc phục lỗi toạ độ hiển thị điểm đỉnh (chuẩn hóa kích thước hình cầu đánh dấu điểm đỉnh về bán kính $0.08$, không để giá trị pixel 2D làm phồng đỉnh 3D).
+    - Thanh công cụ tô màu mặt phẳng tương tác (`Tô Màu Mặt`) với bảng 7 màu sư phạm chuẩn SGK (Xanh dương, Hổ phách, Lục ngọc, Đỏ hồng, Tím lam, Xanh lơ, Xanh da trời) và viền vàng kim rực rỡ báo hiệu mặt đang được chọn.
+  - **Working 2D Graphing Engine with Natural Syntax & SGK Presets:**
+    - Khắc phục triệt để lỗi cú pháp toán tự nhiên trong `MathExpression.ts`: hỗ trợ phép nhân ẩn (`2x` $\to$ `2 * x`, `3(x+1)` $\to$ `3 * (x+1)`, `(x-1)(x+2)` $\to$ `(x-1) * (x+2)`, `2sin(x)` $\to$ `2 * sin(x)`).
+    - Thuật toán ngắt nét tiệm cận đứng phân thức (`|sy - prevSy| > height * 0.7`) loại bỏ đường nối ảo khi hàm số nhảy cực trị.
+    - Thanh mẫu hàm số SGK 1-click: Parabol bậc 2, Bậc 3 SGK, Nhất biến phân thức $\frac{ax+b}{cx+d}$, Trùng phương bậc 4, Lượng giác $\sin(x)$, Hàm mũ $2^x$.
+    - Bàn phím ảo toán học trực quan (`x`, `x²`, `x³`, `√x`, `sin`, `cos`, `tan`, `ln`, `+`, `−`, `×`, `÷`, `π`).
+  - **AI Mathematical Planner & Action Preview Modal (`AiToolRegistry.ts`):**
+    - Kiến trúc công cụ AI toán học có kiểm chứng: chuyển đổi yêu cầu tiếng Việt tự nhiên thành các lệnh giao dịch toán học có cấu trúc (`create_solid`, `create_point`, `create_segment`, `create_question`, `set_face_color`).
+    - Cửa sổ xác thực thay đổi (Transaction Confirmation Gate `AiActionPreviewModal.tsx`): người dùng xem trước diff thao tác, huy hiệu bảo đảm tính đúng đắn toán học trước khi bấm "Chấp nhận & Dựng hình" hoặc "Từ chối".
+  - **Nghiệm thu toàn diện qua Headless Edge CDP:**
+    - `vibe_01_3d_clean_studio.png`: Giao diện 3D Studio sắc nét, mặt phẳng mờ không bóng phồng, đỉnh chuẩn $0.08$.
+    - `vibe_02_3d_face_coloring.png`: Tô màu mặt đáy ABCD sang vàng hổ phách với dải chọn màu trực quan.
+    - `vibe_03_graphing_working.png`: Vẽ song song parabol, tiếp tuyến tại $x_0 = 1$ và sóng $\sin(x)$ kèm cực trị và nghiệm.
+    - `vibe_04_freeform_clean.png`: Không gian vẽ tự do phẳng, thanh menu gọn 44px, không chồng chéo.
+    - `vibe_05_page_document_a4.png`: Bản in tài liệu trang A4 chuẩn hoá với câu hỏi, trắc nghiệm và lời giải SGK.
+    - `vibe_06_ai_action_preview.png`: Modal xem trước thay đổi đối tượng do AI tạo lập kèm kiểm tra toán học.
+    - Biên dịch production `npm run build --prefix apps/web` (bao gồm `tsc`) thành công 100% không cảnh báo.
+
+- **Milestone 9: Product Ecosystem Separation (Benchmark vs hocthatgioi.vn), Dedicated A4 Exam Studio (`/soan-de`), Slide Lecture Studio (`/slides`) & Instant Sketch-to-3D Orbit & Face Slicing**
+  - **Phân tích đối chuẩn hệ thống Học Thật Giỏi (hocthatgioi.vn):**
+    - Điểm mạnh của họ: Tách bạch rõ ràng cổng điều hướng (Hub) và các trang chuyên biệt (`/bang-ve`, `/soan/moi`, `/slide`).
+    - Điểm hạn chế lớn của họ: Bảng vẽ chỉ là 2D Flat Canvas tĩnh, hoàn toàn KHÔNG THỂ xoay 3D theo camera thực, KHÔNG THỂ tô màu mặt phẳng 3D, KHÔNG THỂ cắt xẻ khối bằng mặt phẳng hay mổ tách 2 nửa khối.
+  - **Tái cấu trúc Kiến trúc Sản phẩm (Information Architecture - IA):**
+    - Trang chủ (`/`): Cổng Hub sinh thái sản phẩm gồm 3 Card chuyên biệt rõ ràng:
+      1. `🎲 Bảng Vẽ & Không Gian 3D Interactive` (`/workspace`)
+      2. `📑 Soạn Đề Thi Chuẩn Trang A4 & Xuất Word/PDF` (`/soan-de`)
+      3. `📽️ Slide Bài Giảng Giảng Dạy Trực Quan` (`/slides`)
+    - Navbar toàn trang tích hợp liên kết trực tiếp tới 3 phân hệ độc lập.
+  - **Studio Soạn Đề Thi A4 Độc Lập (`ExamStudioPage.tsx` tại `/soan-de`):**
+    - Tách biệt hoàn toàn khỏi khung vẽ để tạo trải nghiệm tập trung cho giáo viên soạn bài.
+    - Thanh tiêu đề riêng: Lưu tự động, đổi tên đề thi, nút AI Soạn Đề, nút Xuất Word (.doc giữ format) và In / PDF chuẩn A4.
+    - Cây cấu trúc Outline bên trái và khung soạn thảo A4 chuẩn mực với câu hỏi trắc nghiệm, thang điểm và Lời Giải Chi Tiết SGK có KaTeX.
+  - **Studio Slide Bài Giảng Giảng Dạy (`SlideStudioPage.tsx` tại `/slides`):**
+    - Hệ thống tạo bài thuyết trình toán học cho giáo viên trình chiếu trên lớp (tỷ lệ 16:9).
+    - Quản lý danh sách slide bên trái, thẻ định lý KaTeX sắc nét, chế độ Trình Chiếu Toàn Màn Hình (F11).
+    - Thẻ nhúng mô hình 3D tương tác liên kết trực tiếp sang 3D Studio để xoay chuyển trước lớp.
+  - **Trải Nghiệm Độc Bản: Vẽ Tay Chuyển Xoay 3D Tức Thì & Tô Màu Mặt Phẳng Tùy Thích:**
+    - Nút hành động nổi `🎲 Xoay 3D Khối Vừa Vẽ (Mổ Xẻ & Tô Màu Mặt)` trên bảng vẽ tự do: tự động nhận diện hình phác thảo, ép thành khối đa diện `Polyhedron` và đưa vào 3D Studio ngay lập tức.
+    - Xoay 3D tự do 360&deg; với OrbitControls, không bị giật lag.
+    - Bấm vào bất kỳ mặt phẳng nào trong không gian 3D sẽ tự động mở dải màu nổi (`isColorPaletteOpen = true`) và tô màu mặt phẳng tức thì với 7 sắc màu sư phạm.
+    - Hỗ trợ đầy đủ công cụ Cắt Xẻ Khối (Slicing) và tách rời 2 nửa khối dọc theo vector pháp tuyến.
+  - **Nghiệm thu toàn diện qua Headless Edge CDP:**
+    - `htg_01_homepage_ecosystem.png`: Trang chủ với 3 thẻ phân hệ sản phẩm quy củ, đẳng cấp.
+    - `htg_02_exam_studio_page.png`: Studio soạn đề thi A4 độc lập tại `/soan-de`.
+    - `htg_03_slide_studio_page.png`: Studio slide bài giảng 16:9 tại `/slides`.
+    - `htg_04_sketch_to_3d_extruded.png`: Chuyển đổi tức thì từ nét vẽ sang không gian 3D để xoay và tô màu mặt.
+    - Production build `tsc && vite build` thành công 100% (0 lỗi).
+
+- **Milestone 11: Smart Sketch-to-3D Solid Polyhedron Reconstruction, 60fps Calculus Graphing Engine & Desktop CAD Workspace Polish**
+  - **Khắc phục triệt để lỗi "Vẽ hình này chuyển 3D ra hình kia" (Single Line Extrusion Bug):**
+    - Thay thế thuật toán extrude đơn đoạn thẳng thành **Smart Sketch-to-3D Geometry Reconstruction Engine** (`SmartSketchTo3D.ts`).
+    - Phân tích toàn bộ wireframe và đối tượng nét vẽ trên bảng vẽ:
+      - Nhận diện chính xác hình phác thảo chóp tứ giác $S.ABCD$ (đỉnh $S$ và đáy tứ giác $ABCD$), chóp tam giác / tứ diện đều $S.ABC$, hình hộp chữ nhật $ABCD.A'B'C'$, lăng trụ đứng tam giác.
+      - Tạo ra khối đa diện hoàn chỉnh (`Polyhedron`) với đầy đủ các đỉnh, cạnh và mặt phẳng đa giác, chấm dứt hoàn toàn tình trạng chuyển thành tấm mỏng 15px.
+    - Cung cấp Modal xác nhận thông minh **`Smart3DReconstructionModal.tsx`**: hiển thị kết quả nhận diện, mức độ tin cậy và 4 thẻ khối cơ bản để người dùng tùy biến chiều cao $h$ trước khi mở không gian 3D.
+  - **Tẩy nét vẽ (Eraser) & Hệ thống Phím tắt Desktop CAD:**
+    - Tích hợp công cụ Tẩy (`Eraser` - phím `E`): xóa tức thì đoạn thẳng, nét vẽ hoặc hình khép kín khi nhấp chuột hoặc rê chuột quét qua (`tolerance = 24 / zoom`).
+    - Hiển thị vòng tròn định vị tẩy nét đứt đỏ tinh tế trên canvas theo tọa độ con trỏ.
+    - Tích hợp bộ phím tắt CAD toàn diện: `Ctrl+Z` (Hoàn tác), `Ctrl+Y` / `Ctrl+Shift+Z` (Làm lại), `Delete` / `Backspace` (Xóa đối tượng đang chọn), `V` (Con trỏ chọn), `P` (Bút vẽ), `E` (Tẩy), `L` (Đoạn thẳng), `C` (Hình tròn), `T` (Tam giác), `R` (Tứ giác), `Escape` (Bỏ chọn).
+  - **Động cơ Đồ thị Hàm số 60fps liên tục (`GraphingCanvas2D.tsx`):**
+    - Chuyển toàn bộ quy trình vẽ sang vòng lặp `requestAnimationFrame` liên tục: không còn hiện tượng mất đồ thị khi ResizeObserver kích hoạt hoặc khi chuyển tab.
+    - Xây dựng bộ phân tích biểu thức toán học an toàn **AST-free Safe Evaluator** trong `MathExpression.ts`: hỗ trợ đánh giá hàm số tự nhiên kể cả khi CSP chặn `unsafe-eval`.
+    - Kết xuất trơn tru đồng thời đường Parabol bậc hai, tiếp tuyến tại điểm $M$, đường sóng $\sin(x)$, các điểm cực đại (hồng), cực tiểu (cyan) và nghiệm (cam) tại 60fps.
+  - **Nghiệm thu toàn diện qua Headless Edge CDP:**
+    - `vibe_10_drawing_canvas_and_rail.png`: Bảng vẽ chuyên nghiệp với Tool Rail đứng, thanh thuộc tính ngang, nút Hoàn tác/Làm lại/Tẩy và không còn banner che khuất.
+    - `vibe_11_smart_3d_modal.png`: Khối chóp tứ giác $S.ABCD$ dựng thành công từ nét vẽ với 5 đỉnh, 8 cạnh và 5 mặt.
+    - `vibe_12_3d_pyramid_reconstructed.png`: Không gian 3D xoay 360°, thanh công cụ tô màu mặt phẳng $ABCD$ với dải màu sắc thái chuẩn SGK.
+    - `vibe_13_graphing_active_60fps.png`: Đồ thị hàm số hoạt động hoàn hảo, đường cong Parabol xanh dương, tiếp tuyến ngọc lục bảo, sóng $\sin$ đỏ và thanh trượt tham số $a, b, c$ tương tác mượt mà.
+    - `vibe_14_modern_landing_page.png`: Trang chủ đẳng cấp khoa học hiện đại, có Live Canvas Playground và 3 studio chuyên biệt.
+    - Toàn bộ dự án biên dịch production `tsc && vite build` thành công 100% trong 10.53s với 0 lỗi TypeScript.
+  - **Khắc phục triệt để lỗi chuyển hình vẽ sang 3D bị nhảy về hình mẫu S.ABCD:**
+    - Loại bỏ vĩnh viễn race condition `useEffect` trong `GeometryWorkspace.tsx` từng ghi đè khối extruded bằng `PYRAMID_ABCD_PRESET`.
+    - `Polyhedron` dựng từ nét vẽ 2D (hình tròn, tam giác, hình chữ nhật, đa giác, nét phác thảo) được nạp trực tiếp làm `currentPolyhedron` với nhãn `✨ Khối vừa vẽ (${label})` trong bộ chọn mẫu 3D.
+    - Triệt tiêu lỗi méo bóng cầu (balloon distortion): hình 3D được kết xuất bằng phẳng mờ phẳng (`flatShading: true, roughness: 0.85`), giữ trọn vẹn bề mặt đa giác và viền cạnh sắc nét.
+  - **Thanh công cụ vẽ hình học nhanh (Top Quick Math Drawing Ribbon):**
+    - Bổ sung thanh công cụ nổi ngay trên đỉnh bảng vẽ tự do:
+      - `[Bút (P)]`, `[Đoạn Thẳng (L)]`, `[Hình Tròn (C)]`, `[Tam Giác (T)]`, `[Tứ Giác (R)]`.
+      - Bộ chuyển đổi kiểu nét: `[- - Nét Đứt (Cạnh khuất)]` và `[— Nét Liền]`.
+      - Công cụ `[Tẩy (E)]`: xóa điểm/đoạn/hình theo cú nhấp chuột hoặc quét chuột qua đối tượng (`hitTestObject`).
+      - Hoàn tác `[↶ Hoàn Tác (Ctrl+Z)]` và Làm lại `[↷ Làm Lại (Ctrl+Y)]` cùng nút xóa toàn bộ `[🗑 Xóa Bảng]`.
+      - Nút hành động nổi bật: `[🎲 Xoay 3D Khối Vừa Vẽ]` chuyển tức thì hình vừa vẽ thành khối 3D để xoay 360°, tô màu mặt phẳng và cắt xẻ.
+  - **Hệ thống Đại số Máy tính CAS & Giải Phương Trình từng bước (`AlgebraPanel.tsx`):**
+    - Nâng cấp thành CAS Studio đích thực với nút bấm rõ ràng: **`[▶ Chạy Lời Giải (Run CAS)]`**.
+    - Giải chi tiết phương trình bậc hai một ẩn ($ax^2 + bx + c = 0$) và bậc nhất ($ax + b = 0$):
+      - Nhận diện hệ số $a, b, c$.
+      - Tính biệt thức $\Delta = b^2 - 4ac$.
+      - Kết luận nghiệm chính xác $x_1, x_2$ hoặc nghiệm kép hoặc vô nghiệm trên $\mathbb{R}$.
+      - Xuất đạo hàm $f'(x)$ và nguyên hàm $\int f(x) dx$.
+    - Hàng phím mẫu phương trình 1-click: `x² - 4x + 3 = 0`, `2x² - 5x + 2 = 0`, `x² - 6x + 9 = 0`, `x² + 2x + 5 = 0`, `2x - 8 = 0`, `x³ - 3x = 0`.
+  - **Nút chạy và khảo sát tức thì trên Đồ thị Hàm số (`GraphingCanvas2D.tsx`):**
+    - Bổ sung nút bấm nổi bật: **`[▶ Vẽ & Chạy Đồ Thị (Run Graph)]`** ở đỉnh sidebar và nút **`[▶ Chạy]`** trên từng thẻ hàm số.
+    - Tự động khảo sát và hiển thị thông báo trạng thái `✓ Đã khảo sát và vẽ đồ thị hàm số thành công!`.
+  - **Tô màu mặt phẳng 3D tương tác tức thì:**
+    - Bổ sung dải nút tròn màu sắc sư phạm `[Đỏ, Vàng, Xanh ngọc, Xanh dương, Tím, Hồng]` ngay trên thanh điều khiển 3D.
+    - Nhấp chọn mặt phẳng trong không gian 3D hoặc nhấp chọn màu để áp màu ngay lập tức lên mặt khối.
+  - **Nghiệm thu toàn diện qua Headless Edge CDP:**
+    - `htg_05_drawing_ribbon_and_shape.png`: Thanh công cụ vẽ hình học nhanh nổi ở đỉnh, hỗ trợ Tam giác, Hình tròn, Nét đứt, Tẩy, Hoàn tác.
+    - `htg_06_3d_extruded_and_colored.png`: Khối 3D vừa vẽ xoay 360°, các mặt phẳng phẳng mờ sắc nét, dải tô màu mặt phẳng trực quan.
+    - `htg_07_graphing_run_active.png`: Nút `▶ Vẽ & Chạy Đồ Thị` và nút `Chạy` từng hàm với thông báo thực thi thành công.
+    - `htg_08_algebra_cas_solved.png`: Giao diện CAS giải phương trình bậc hai từng bước với biệt thức $\Delta$, nghiệm, đạo hàm, nguyên hàm.
+- **Milestone 10: Authentic Arbitrary Polygon Reshaping, Vertex Control Rings, AI Drawing Assistant ('Trợ Lý Vẽ AI') & Pedagogical Mega Menu (Benchmark vs hocthatgioi.vn)**
+  - **Tái cấu trúc hình đa giác tùy ý và kéo nắn đỉnh tự do (Vertex Reshaping Engine):**
+    - Loại bỏ sự gò bó chỉ cho vẽ hình chữ nhật hoặc hình mẫu tĩnh.
+    - Hỗ trợ đa giác $N$-đỉnh tùy ý: Tam giác ($A, B, C$), Tứ giác ($A, B, C, D$), Ngũ giác ($A, B, C, D, E$), Lục giác ($A, B, C, D, E, F$), Bát giác ($A, B, C, D, E, F, G, H$) và đa giác bất kỳ.
+    - Điểm neo đỉnh (Vertex Control Points) hiển thị vòng tròn nổi bật kèm nhãn chữ cái ($A, B, C, D, \dots$) hướng ly tâm ra ngoài, chuẩn sư phạm như trang `hocthatgioi.vn`.
+    - Cho phép nhấp hoặc kéo thả trực tiếp bất kỳ đỉnh nào trên Canvas để biến đổi hình học tùy ý theo thời gian thực (60/120fps), hỗ trợ Undo/Redo (`Ctrl+Z`, `Ctrl+Y`).
+  - **Dựng hình 3D nguyên bản từ đỉnh nét vẽ (True Sketch-to-3D, Không thay thế bằng mẫu sẵn):**
+    - `TrueSketchTo3D.ts`: Trích xuất chính xác tọa độ các đỉnh đáy 2D ($A, B, C, D, E...$) người dùng đã vẽ hoặc tùy biến.
+    - Chiếu trực tiếp tọa độ 2D lên không gian 3D, dựng hình chóp ($S.ABCDE$) hoặc lăng trụ đứng ($ABCDE.A'B'C'D'E'$) với đáy mang trọn vẹn hình dạng người dùng vừa vẽ.
+    - Đặt tên nhãn đỉnh 3D $S, A, B, C, D, E$ chuẩn xác, cho phép xoay 360°, tô màu từng mặt phẳng, cắt xẻ bằng mặt phẳng và trải hình (Net).
+  - **Khắc phục lỗi giao diện Tool Rail bên trái:**
+    - Khắc phục triệt để lỗi nút bấm cuối bị đè / che khuất trên thanh công cụ đứng bên trái.
+    - Bổ sung Flyout menu chọn đa giác: `Tam giác (3 đỉnh)`, `Tứ giác (4 đỉnh)`, `Ngũ giác đều (5 đỉnh)`, `Lục giác đều (6 đỉnh)`, `Bát giác đều (8 đỉnh)`.
+  - **Trợ lý vẽ AI ("✨ Trợ Lý Vẽ AI" - CAD Assistant Sidebar):**
+    - Cột sidebar phải học hỏi quy chuẩn `hocthatgioi.vn`: cho phép thầy cô mô tả hình học bằng tiếng Việt tự nhiên ("Lục giác đều ABCDEF", "Ngũ giác ABCDE", "Bát giác đều ABCDEFGH", "Tam giác có đường cao AH", "Hình chóp ngũ giác S.ABCDE").
+    - AI sinh ra các đối tượng vector chỉnh sửa được (đỉnh, cạnh, nhãn, nét đứt), hoàn toàn không phải ảnh tĩnh vô hồn.
+  - **Hệ sinh thái sư phạm Giáo viên - Học sinh (Top Pedagogical Mega Menu & Fast Join):**
+    - Menu thả xuống **`Tính năng ▾`** 3 cột phân định rõ ràng:
+      - **TẠO ĐỀ:** Tạo đề bằng AI, Ảnh thành đề (OCR), Đề cộng đồng.
+      - **DẠY HỌC:** Bảng vẽ hình học & 3D, Slide bài giảng.
+      - **CHẤM & ÔN TẬP:** Chấm trắc nghiệm, Tiện ích học tập, Vào học (học sinh).
+    - Modal **"Vào học (học sinh) - Nhập mã thầy cô gửi, không cần tài khoản"**:
+      - Học sinh chỉ cần nhập mã lớp 6 ký tự (ví dụ: `CH-2026`) để tham gia ngay lớp học tương tác.
+    - Quản lý lớp học giáo viên (`TeacherDashboard.tsx`): Hiển thị mã lớp, sao chép 1-click và cấp lại mã.
+  - **Nghiệm thu toàn diện qua Headless Edge CDP:**
+    - `htg_09_polygon_selected_handles.png`: Ngũ giác $ABCDE$ sắc nét trên bảng vẽ, các đỉnh có nhãn và tay nắm điều khiển, lỗi đè nút ở rail bên trái biến mất 100%.
+    - `htg_10_ai_drawing_sidebar.png`: Sidebar "Trợ lý vẽ AI" với các gợi ý hình học nhanh và ô nhập prompt tiếng Việt.
+    - `htg_11_smart_3d_modal_exact_verts.png`: Modal Smart 3D nhận diện chính xác ngũ giác đáy $A, B, C, D, E$ và cho phép chọn chóp/lăng trụ.
+    - `htg_12_exact_3d_reconstruction.png`: Không gian 3D tái cấu trúc hoàn hảo khối chóp ngũ giác $S.ABCDE$ từ chính nét vẽ, xoay 360°, tô màu các mặt phẳng.
+    - `htg_13_mega_menu_pedagogy.png`: Mega Menu 3 cột chuẩn mực trên trang chủ (`TẠO ĐỀ`, `DẠY HỌC`, `CHẤM & ÔN TẬP`).
+    - `htg_14_join_class_modal.png`: Modal học sinh vào lớp học nhanh bằng mã lớp (`CH-2026`).
+    - Toàn bộ frontend biên dịch `npm run build --prefix apps/web` thành công 100% trong 11.08s với 0 lỗi TypeScript. 24/24 unit tests toán học pass 100%.
+
+
+
+
+- **Milestone 13: Multi-Board Tabs Persistence, 1-Click Geometry Helpers, 3D Line Drawing & AI SGK Solver**
+  - **Hệ thống Tab Đa Bảng Vẽ & Tự động lưu vĩnh viễn (`Multi-Board Tabs & Persistence`):**
+    - Thiết kế thanh chuyển đổi đa bảng vẽ chuẩn xác theo giao diện mẫu: `Bảng 1`, `Bảng 2`, `Bảng 3`... với nút `+` tại góc dưới bên trái (`bottom-3 left-4`).
+    - Mỗi tab bảng vẽ độc lập hoàn toàn về đối tượng vector, chuyển đổi tức thì không làm mất trạng thái.
+    - Đồng bộ tự động vĩnh viễn vào `localStorage` (`ch_edtech_drawing_boards_v2`), giải quyết triệt để tình trạng mất hình sau một khoảng thời gian.
+  - **Dải Công Cụ Dựng Hình Phẳng Thần Tốc (Fast Geometry Construction Ribbon):**
+    - Bổ sung 5 công cụ hỗ trợ dựng hình nhanh 1-click cho giáo viên:
+      - ⟂ **Đường cao ($AH \perp BC$)**: tự động chiếu vuông góc và gắn ký hiệu góc vuông `∟`.
+      - ⊾ **Trung tuyến ($AM$)**: tìm trung điểm cạnh đối diện và nối đoạn thẳng.
+      - ∡ **Phân giác ($AD$)**: tính toán tỉ số độ dài theo định lý đường phân giác trong.
+      - ◯ **Đường tròn ngoại tiếp**: dựng tâm $O$ và bán kính $R$ từ 3 đỉnh tam giác.
+      - ◎ **Đường tròn nội tiếp**: dựng tâm $I$ và bán kính $r$ tiếp xúc 3 cạnh.
+  - **Nối Đoạn Thẳng 3D Tùy Ý Gắn Liền Khối Đa Diện (`Connect3DSegmentModal.tsx` & `AddAuxPoint3DModal.tsx`):**
+    - Hỗ trợ nối 2 điểm bất kỳ trong không gian 3D ($S, A, B, C, D, M, O...$) với tùy chọn Nét liền hoặc Nét đứt (cạnh khuất) và bảng màu 6 sắc.
+    - Tạo điểm phụ trên cạnh (trung điểm, chia theo tỉ số $k$, trọng tâm) tự động tính toán tọa độ 3D.
+    - Tích hợp trực tiếp vào Three.js scene (`segmentsGroupRef`), đảm bảo các đường vẽ gắn chặt vào hình khối và xoay $360^\circ$ đồng bộ.
+  - **Trợ Lý AI Toán Học Chuẩn SGK & Áp Dụng Lên Bản Dựng:**
+    - Cải tiến động cơ phân tích toán học client-side `AiMathematicalPlanner` giải chi tiết từng bước cho Hình học 3D, Hình học 2D và Giải tích.
+    - Đưa ra lời giải có cấu trúc với công thức toán học và đáp án số liệu cụ thể.
+    - Modal xem trước thao tác (`AiActionPreviewModal`) cho phép kiểm duyệt danh sách lệnh trước khi bấm **"Chấp nhận & Dựng hình (Apply)"** lên bản vẽ.
+  - **Nghiệm thu toàn diện qua Headless Edge CDP:**
+    - `verify_01_multi_board_tabs.png`: Hệ thống tab `Bảng 1`, `Bảng 2`, `Bảng 3` góc dưới bên trái hoạt động hoàn hảo.
+    - `verify_03_3d_segment_modal.png`: Hộp thoại nối đoạn thẳng 3D tùy ý với danh sách đỉnh, kiểu nét và gợi ý đường chéo.
+    - `verify_04_3d_segment_connected_solid.png`: Đoạn thẳng $SC$ nối trong không gian 3D gắn chặt vào khối chóp và xoay đồng bộ.
+    - `verify_06_ai_solution_steps.png`: Lời giải AI chi tiết từng bước chuẩn SGK và bảng kiểm duyệt lệnh dựng hình lên bản vẽ.

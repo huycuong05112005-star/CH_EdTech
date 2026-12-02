@@ -18,14 +18,15 @@ Biến các định lý toán học trừu tượng thành trải nghiệm trự
 - **Phạm vi mở rộng:** Tích hợp AI Agent sư phạm, RAG tài liệu tri thức giáo khoa với pgvector, kiểm tra và phê duyệt đề thi trực tuyến.
 
 ## 4. Tính Năng Chính
-1. **Xưởng Hình Học Không Gian 3D:** Xoay 360°, phóng to/thu nhỏ, xem khung dây, điều chỉnh độ trong suốt, đo khoảng cách, tính thể tích và diện tích tức thời.
-2. **AI Trợ Lý Toán Học:** Nhận diện đề bài văn bản/hình ảnh, lập kế hoạch dựng hình, gọi Geometry Tools và kiểm chứng kết quả.
-3. **Phân Hệ 3 Cổng Độc Lập:**
+1. **3D Geometry Deconstruction Studio:** Tháo lắp và khai triển khối 3D thành hình phẳng 2D (Unfold / Net) theo cạnh bản lề bảo toàn độ dài cạnh; phân rã mặt (Exploded View); góc nhìn chuẩn SGK; nét khuất thông minh. (Xem chi tiết tại `docs/PROJECT_STATUS.md`).
+2. **Xưởng Hình Học Không Gian 3D & 2D Workspace Kernel:** Động cơ bắt điểm thông minh (Smart Snap 18 chế độ), Contextual Inspector, Command Palette (`Ctrl+K`), thiết diện cắt (`CrossSectionSolver`).
+3. **AI Trợ Lý Toán Học:** Nhận diện đề bài văn bản/hình ảnh, lập kế hoạch dựng hình, gọi Geometry Tools và kiểm chứng kết quả.
+4. **Phân Hệ 3 Cổng Độc Lập:**
    - **Admin Portal:** Quản trị người dùng, khóa học, phê duyệt đề thi, giám sát hạ tầng.
    - **Teacher Portal:** Dựng bài giảng 3D, tạo bài tập, gửi đề thi để Admin duyệt.
    - **Student Portal:** Xem bài giảng 3D tương tác, làm bài kiểm tra, hỏi trợ lý AI.
-4. **Hệ Thống Lưu Trữ Object Storage:** Không lưu file trên ổ cứng ứng dụng; lưu trữ độc lập trên MinIO/Cloudflare R2 với Pre-signed URLs.
-5. **Hệ Thống Giám Sát & Telemetry:** Prometheus thu thập chỉ số, Grafana hiển thị dashboard, Loki tập trung log.
+5. **Hệ Thống Lưu Trữ Object Storage:** Không lưu file trên ổ cứng ứng dụng; lưu trữ độc lập trên MinIO/Cloudflare R2 với Pre-signed URLs.
+6. **Hệ Thống Giám Sát & Telemetry:** Prometheus thu thập chỉ số, Grafana hiển thị dashboard, Loki tập trung log.
 
 ## 5. Kiến Trúc Tổng Thể
 ```text

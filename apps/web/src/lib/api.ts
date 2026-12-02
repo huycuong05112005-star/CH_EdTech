@@ -48,6 +48,23 @@ export interface DrawingSummary {
   updatedAt: string;
 }
 
+export interface GeometryCommand {
+  action: string;
+  id: string;
+  label: string;
+  params: Record<string, any>;
+}
+
+export interface AiMathSolution {
+  success: boolean;
+  topic: string;
+  explanation: string;
+  steps: string[];
+  finalAnswer: string;
+  commands: GeometryCommand[];
+  verified: boolean;
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = useAuthStore.getState().user?.token;
   const headers = new Headers(options.headers || {});
@@ -65,9 +82,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers,
   });
 
-  const body: ApiResponse<T> = await res.json();
-  if (!res.ok || body.success === false) {
-    throw new Error(body.message || `Request failed with status ${res.status}`);
+  let body: ApiResponse<T> | null = null;
+  try {
+    const text = await res.text();
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+
+  if (!res.ok || !body || body.success === false) {
+    throw new Error(body?.message || `Yêu cầu không thành công (Mã phản hồi: ${res.status})`);
   }
 
   return body.data;
@@ -151,6 +175,20 @@ export const api = {
     deleteDrawing: (id: string) =>
       request<void>(`/api/drawings/${id}`, {
         method: 'DELETE',
+      }),
+  },
+
+  // AI Mathematical Agent
+  ai: {
+    solve: (prompt: string, contextJson?: string, topic?: string) =>
+      request<AiMathSolution>('/api/ai/solve', {
+        method: 'POST',
+        body: JSON.stringify({ prompt, contextJson, topic }),
+      }),
+    verify: (prompt: string, contextJson?: string) =>
+      request<AiMathSolution>('/api/ai/verify', {
+        method: 'POST',
+        body: JSON.stringify({ prompt, contextJson }),
       }),
   },
 

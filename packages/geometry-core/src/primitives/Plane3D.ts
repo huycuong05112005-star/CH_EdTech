@@ -1,6 +1,6 @@
-import { Point3D } from "./Point3D.ts";
-import { Vector3, EPSILON } from "./Vector3.ts";
-import { Line3D } from "./Line3D.ts";
+import { Point3D } from "./Point3D.js";
+import { Vector3, EPSILON } from "./Vector3.js";
+import { Line3D } from "./Line3D.js";
 
 /**
  * 3D Plane represented in standard Cartesian form: Ax + By + Cz + D = 0

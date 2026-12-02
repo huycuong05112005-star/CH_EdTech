@@ -4,6 +4,8 @@ export type WorkspaceTool =
   | 'point'
   | 'segment'
   | 'polygon'
+  | 'midpoint'
+  | 'perpendicular'
   | 'solid'
   | 'pen'
   | 'eraser';

@@ -80,6 +80,22 @@ export class Vector3 {
     return Math.acos(cosTheta); // Radians
   }
 
+  /**
+   * Rodrigues' rotation formula: Rotates vector around a given unit axis by angle in radians
+   */
+  public rotateAroundAxis(axis: Vector3, angle: number): Vector3 {
+    const k = axis.normalize();
+    const cosTheta = Math.cos(angle);
+    const sinTheta = Math.sin(angle);
+
+    // v * cos(theta) + (k x v) * sin(theta) + k * (k . v) * (1 - cos(theta))
+    const term1 = this.multiply(cosTheta);
+    const term2 = k.cross(this).multiply(sinTheta);
+    const term3 = k.multiply(k.dot(this) * (1 - cosTheta));
+
+    return term1.add(term2).add(term3);
+  }
+
   public toJSON(): [number, number, number] {
     return [this.x, this.y, this.z];
   }
