@@ -972,8 +972,105 @@ export const WhiteboardCanvas: React.FC = () => {
     setIsStampsMenuOpen(false);
   };
 
-  // Chuyển sang không gian 3D - Phân tích tô pô thông minh
+  // Chuyển thẳng nét vẽ bảng phấn sang Không Gian 3D (Không qua hộp thoại chọn mẫu nếu đã có nét vẽ)
+  const reconstructWhiteboardDirectTo3D = (): boolean => {
+    if (elements.length === 0) return false;
+    const mappedObjects: AnyDrawingObject[] = [];
+    elements.forEach((el, idx) => {
+      if (el.type === 'line' && el.points.length >= 2) {
+        mappedObjects.push({
+          id: el.id,
+          name: `wb_line_${idx}`,
+          layerId: 'layer_1',
+          visible: true,
+          locked: false,
+          zIndex: idx,
+          type: 'shape',
+          shapeType: 'line',
+          stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+          strokePattern: el.isDashed ? 'dashed' : 'solid',
+          transform: { x: el.points[0].x, y: el.points[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
+          params: { x2: el.points[1].x, y2: el.points[1].y, dashed: el.isDashed },
+        });
+      } else if (el.type === 'plane' && el.points.length >= 3) {
+        mappedObjects.push({
+          id: el.id,
+          name: el.label || 'Mặt phẳng (P)',
+          layerId: 'layer_1',
+          visible: true,
+          locked: false,
+          zIndex: idx,
+          type: 'shape',
+          shapeType: 'polygon',
+          stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+          fill: { color: el.fillColor || el.color, opacity: el.fillOpacity || 0.12, enabled: true },
+          transform: { x: el.points[0].x, y: el.points[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
+          params: { vertices: el.points, sides: el.points.length },
+        });
+      } else if (el.type === 'rect' && el.points.length >= 2) {
+        const x = Math.min(el.points[0].x, el.points[1].x);
+        const y = Math.min(el.points[0].y, el.points[1].y);
+        const w = Math.abs(el.points[1].x - el.points[0].x);
+        const h = Math.abs(el.points[1].y - el.points[0].y);
+        mappedObjects.push({
+          id: el.id,
+          name: `wb_rect_${idx}`,
+          layerId: 'layer_1',
+          visible: true,
+          locked: false,
+          zIndex: idx,
+          type: 'shape',
+          shapeType: 'rect',
+          stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+          transform: { x, y, scaleX: 1, scaleY: 1, rotation: 0 },
+          params: { width: w, height: h },
+        });
+      } else if (el.type === 'circle' && el.points.length >= 2) {
+        const r = Math.hypot(el.points[1].x - el.points[0].x, el.points[1].y - el.points[0].y);
+        mappedObjects.push({
+          id: el.id,
+          name: `wb_circle_${idx}`,
+          layerId: 'layer_1',
+          visible: true,
+          locked: false,
+          zIndex: idx,
+          type: 'shape',
+          shapeType: 'circle',
+          stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+          transform: { x: el.points[0].x, y: el.points[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
+          params: { radius: r },
+        });
+      } else if (el.type === 'freehand' && el.points.length >= 2) {
+        mappedObjects.push({
+          id: el.id,
+          name: `wb_stroke_${idx}`,
+          layerId: 'layer_1',
+          visible: true,
+          locked: false,
+          zIndex: idx,
+          type: 'freehand_stroke',
+          tool: 'pen',
+          stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+          strokePattern: el.isDashed ? 'dashed' : 'solid',
+          transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
+          rawPoints: el.points.map((p) => ({ x: p.x, y: p.y })),
+          smoothedPoints: el.points.map((p) => ({ x: p.x, y: p.y })),
+        });
+      }
+    });
+
+    if (mappedObjects.length === 0) return false;
+    const geom = extractSketchGeometry(mappedObjects);
+    const customSolid = buildCustomSolidFromVertices(geom, undefined, 4.5);
+    setActive3DPreset(null as any);
+    useDrawingStore.getState().setActiveExtrudedPolyhedron(customSolid);
+    setMode('geometry-3d');
+    setIs3DModalOpen(false);
+    return true;
+  };
+
   const handleConvertTo3D = () => {
+    if (reconstructWhiteboardDirectTo3D()) return;
     const analysis = classifyWhiteboardTopology(elements);
     setDetectedShape(analysis);
     setSelected3DPreset(analysis.presetId);
@@ -981,108 +1078,7 @@ export const WhiteboardCanvas: React.FC = () => {
   };
 
   const handleConfirm3D = () => {
-    if (elements.length > 0) {
-      const mappedObjects: AnyDrawingObject[] = [];
-      elements.forEach((el, idx) => {
-        if (el.type === 'line' && el.points.length >= 2) {
-          mappedObjects.push({
-            id: el.id,
-            name: `wb_line_${idx}`,
-            layerId: 'layer_1',
-            visible: true,
-            locked: false,
-            zIndex: idx,
-            type: 'shape',
-            shapeType: 'line',
-            stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
-            strokePattern: el.isDashed ? 'dashed' : 'solid',
-            transform: { x: el.points[0].x, y: el.points[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
-            params: { x2: el.points[1].x, y2: el.points[1].y, dashed: el.isDashed },
-          });
-        } else if (el.type === 'plane' && el.points.length >= 3) {
-          mappedObjects.push({
-            id: el.id,
-            name: el.label || 'Mặt phẳng (P)',
-            layerId: 'layer_1',
-            visible: true,
-            locked: false,
-            zIndex: idx,
-            type: 'shape',
-            shapeType: 'polygon',
-            stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
-            fill: { color: el.fillColor || el.color, opacity: el.fillOpacity || 0.12, enabled: true },
-            transform: { x: el.points[0].x, y: el.points[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
-            params: { vertices: el.points, sides: el.points.length },
-          });
-        } else if (el.type === 'rect' && el.points.length >= 2) {
-          const x = Math.min(el.points[0].x, el.points[1].x);
-          const y = Math.min(el.points[0].y, el.points[1].y);
-          const w = Math.abs(el.points[1].x - el.points[0].x);
-          const h = Math.abs(el.points[1].y - el.points[0].y);
-          mappedObjects.push({
-            id: el.id,
-            name: `wb_rect_${idx}`,
-            layerId: 'layer_1',
-            visible: true,
-            locked: false,
-            zIndex: idx,
-            type: 'shape',
-            shapeType: 'rect',
-            stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
-            transform: { x, y, scaleX: 1, scaleY: 1, rotation: 0 },
-            params: { width: w, height: h },
-          });
-        } else if (el.type === 'circle' && el.points.length >= 2) {
-          const r = Math.hypot(el.points[1].x - el.points[0].x, el.points[1].y - el.points[0].y);
-          mappedObjects.push({
-            id: el.id,
-            name: `wb_circle_${idx}`,
-            layerId: 'layer_1',
-            visible: true,
-            locked: false,
-            zIndex: idx,
-            type: 'shape',
-            shapeType: 'circle',
-            stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
-            transform: { x: el.points[0].x, y: el.points[0].y, scaleX: 1, scaleY: 1, rotation: 0 },
-            params: { radius: r },
-          });
-        } else if (el.type === 'freehand' && el.points.length >= 2) {
-          mappedObjects.push({
-            id: el.id,
-            name: `wb_stroke_${idx}`,
-            layerId: 'layer_1',
-            visible: true,
-            locked: false,
-            zIndex: idx,
-            type: 'freehand_stroke',
-            tool: 'pen',
-            stroke: { color: el.color, width: el.lineWidth, opacity: 1, lineCap: 'round', lineJoin: 'round' },
-            strokePattern: el.isDashed ? 'dashed' : 'solid',
-            transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0 },
-            rawPoints: el.points.map((p) => ({ x: p.x, y: p.y })),
-            smoothedPoints: el.points.map((p) => ({ x: p.x, y: p.y })),
-          });
-        }
-      });
-
-      if (mappedObjects.length > 0) {
-        const geom = extractSketchGeometry(mappedObjects);
-        const solidType: 'prism' | 'pyramid' | 'plane' =
-          selected3DPreset === 'plane_projected_line'
-            ? 'plane'
-            : selected3DPreset === 'prism' || selected3DPreset === 'cuboid'
-            ? 'prism'
-            : 'pyramid';
-        const customSolid = buildCustomSolidFromVertices(geom, solidType, 4.5);
-        setActive3DPreset(null as any);
-        useDrawingStore.getState().setActiveExtrudedPolyhedron(customSolid);
-        setMode('geometry-3d');
-        setIs3DModalOpen(false);
-        return;
-      }
-    }
-
+    if (reconstructWhiteboardDirectTo3D()) return;
     useDrawingStore.getState().setActiveExtrudedPolyhedron(null);
     setActive3DPreset(selected3DPreset);
     setMode('geometry-3d');

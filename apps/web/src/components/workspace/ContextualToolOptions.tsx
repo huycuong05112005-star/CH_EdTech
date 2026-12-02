@@ -23,7 +23,6 @@ import {
   Plus,
   Circle,
 } from 'lucide-react';
-import { Smart3DReconstructionModal } from './Smart3DReconstructionModal';
 import {
   createCoordinateAxesOxyStamp,
   createRightTriangleStamp,
@@ -71,6 +70,7 @@ export const ContextualToolOptions: React.FC = () => {
     undoStack,
     redoStack,
     resetDocument,
+    extrudeSelected,
     pan,
     zoom,
     boards,
@@ -88,7 +88,6 @@ export const ContextualToolOptions: React.FC = () => {
 
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState(false);
   const [stampTab, setStampTab] = useState<'3d' | '2d' | 'helpers'>('3d');
-  const [isSmart3DModalOpen, setIsSmart3DModalOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Close dropdown on outside click
@@ -134,13 +133,9 @@ export const ContextualToolOptions: React.FC = () => {
   };
 
   const handleOpen3D = () => {
-    const allObjs = Object.values(document.objects);
-    if (allObjs.length > 0) {
-      setIsSmart3DModalOpen(true);
-    } else {
-      useWorkspaceStore.getState().setActive3DPreset(null as any);
-      setMode('geometry-3d');
-    }
+    useWorkspaceStore.getState().setActive3DPreset(null as any);
+    extrudeSelected(4.5);
+    setMode('geometry-3d');
   };
 
   const stampCenter = () => ({
@@ -537,22 +532,12 @@ export const ContextualToolOptions: React.FC = () => {
         <button
           onClick={handleOpen3D}
           className="px-3 py-1 rounded-xl bg-gradient-to-r from-primary-600 via-indigo-600 to-primary-700 hover:from-primary-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md flex items-center space-x-1.5 transition-all hover:scale-105 active:scale-95"
-          title="Chuyển hình vẽ sang không gian 3D để xoay 360°, tô màu từng mặt và mổ xẻ cắt khối"
+          title="Chuyển thẳng hình bạn vẽ sang không gian 3D ngay lập tức"
         >
           <Box className="w-3.5 h-3.5 text-amber-300" />
           <span>🎲 Xoay 3D Khối</span>
         </button>
       </div>
-
-      {/* Smart 3D Reconstruction Modal */}
-      <Smart3DReconstructionModal
-        isOpen={isSmart3DModalOpen}
-        onClose={() => setIsSmart3DModalOpen(false)}
-        onConfirm={() => {
-          useWorkspaceStore.getState().setActive3DPreset(null as any);
-          setMode('geometry-3d');
-        }}
-      />
     </div>
   );
 };

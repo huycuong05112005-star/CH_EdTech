@@ -99,7 +99,7 @@ interface DrawingState {
   dismissSketchRecognition: () => void;
 
   // 3D Modeling Action
-  extrudeSelected: (height?: number, solidType?: 'pyramid' | 'prism' | 'plane') => Polyhedron | null;
+  extrudeSelected: (height?: number, solidType?: 'pyramid' | 'prism' | 'plane' | 'custom_wireframe') => Polyhedron | null;
   setActiveExtrudedPolyhedron: (poly: Polyhedron | null) => void;
 
   // History
@@ -815,24 +815,17 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
     });
   },
 
-  extrudeSelected: (height = 4.5, solidType?: 'pyramid' | 'prism' | 'plane') => {
+  extrudeSelected: (height = 4.5, solidType?: 'pyramid' | 'prism' | 'plane' | 'custom_wireframe') => {
     const { document } = get();
     const allObjects = Object.values(document.objects);
     if (allObjects.length === 0) {
       return null;
     }
 
-    // 1. Extract exact user-drawn 2D vertices (triangle, quadrilateral, pentagon, hexagon, octagon, etc.)
+    // 1. Extract exact user-drawn 2D topology & graph
     const geom = extractSketchGeometry(allObjects);
     if (geom.vertices && geom.vertices.length >= 3) {
-      const effectiveType: 'pyramid' | 'prism' | 'plane' =
-        solidType ||
-        (geom.detectedType === 'prism' || geom.detectedType === 'cuboid'
-          ? 'prism'
-          : geom.detectedType === 'plane'
-          ? 'plane'
-          : 'pyramid');
-      const solid = buildCustomSolidFromVertices(geom, effectiveType, height);
+      const solid = buildCustomSolidFromVertices(geom, solidType, height);
       set({ activeExtrudedPolyhedron: solid });
       return solid;
     }
