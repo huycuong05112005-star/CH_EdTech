@@ -27,6 +27,7 @@ import {
   Palette,
   Layers,
   X,
+  ChevronUp,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { extractShapesFromImageFile } from '../../core/modeling3d/ImageSketchExtractor';
@@ -93,7 +94,7 @@ export const ContextualToolOptions: React.FC = () => {
     addIncircleToSelected,
   } = useDrawingStore();
 
-  const { setMode } = useWorkspaceStore();
+  const { setMode, toggleTopMenus } = useWorkspaceStore();
 
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState(false);
   const [stampTab, setStampTab] = useState<'3d' | '2d' | 'helpers'>('3d');
@@ -866,6 +867,14 @@ export const ContextualToolOptions: React.FC = () => {
           title="Xóa sạch bảng"
         >
           <Trash2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={toggleTopMenus}
+          className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-semibold flex items-center gap-1"
+          title="Ẩn thanh công cụ trên cùng để mở rộng không gian vẽ (F9)"
+        >
+          <ChevronUp className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">Ẩn menu</span>
         </button>
       </div>
 

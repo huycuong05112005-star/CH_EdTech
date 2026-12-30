@@ -56,7 +56,7 @@ import {
 export const AdvancedWorkspace: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuthStore();
-  const { mode, tool2D, toolStatus, setMode, setTool2D, setToolStatus, exportScene } = useWorkspaceStore();
+  const { mode, tool2D, toolStatus, setMode, setTool2D, setToolStatus, exportScene, isTopMenusHidden, toggleTopMenus } = useWorkspaceStore();
   const {
     document: drawingDoc,
     setTitle: setDrawingTitle,
@@ -74,7 +74,6 @@ export const AdvancedWorkspace: React.FC = () => {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
   const [is3DBuilderOpen, setIs3DBuilderOpen] = useState(false);
-  const [isPresentationMode, setIsPresentationMode] = useState(false);
   const [isStudiosMenuOpen, setIsStudiosMenuOpen] = useState(false);
   const [isDashedActive, setIsDashedActive] = useState(false);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
@@ -158,13 +157,13 @@ export const AdvancedWorkspace: React.FC = () => {
     setSelectedElementId(id);
   }, []);
 
-  // Global event listeners for Casio 580VN X toggle & F5 presentation mode
+  // Global event listeners for Casio 580VN X toggle & F5/F9 full-canvas focus toggle
   React.useEffect(() => {
     const onToggleCasio = () => setIsCalculatorOpen((prev) => !prev);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F5') {
+      if (e.key === 'F5' || e.key === 'F9') {
         e.preventDefault();
-        setIsPresentationMode((prev) => !prev);
+        toggleTopMenus();
       }
     };
     window.addEventListener('ch-toggle-casio', onToggleCasio);
@@ -173,7 +172,7 @@ export const AdvancedWorkspace: React.FC = () => {
       window.removeEventListener('ch-toggle-casio', onToggleCasio);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [toggleTopMenus]);
 
   // Support direct URL query parameter or path (e.g. /workspace?mode=geometry-3d or /workspace/3d)
   React.useEffect(() => {
@@ -201,7 +200,8 @@ export const AdvancedWorkspace: React.FC = () => {
 
   return (
     <div className="flex flex-col h-screen w-full bg-slate-50 dark:bg-[#070b14] text-slate-800 dark:text-slate-100 overflow-hidden font-sans transition-colors">
-      {/* 1. Sleek Single-Line Top Navigation Bar (h-12, zero text wrapping) */}
+      {/* 1. Sleek Single-Line Top Navigation Bar (collapsible to maximize writing area!) */}
+      {!isTopMenusHidden && (
       <header className="h-12 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-3 flex items-center justify-between gap-3 shrink-0 z-30 transition-colors">
         {/* Left: Brand & Editable Document Title */}
         <div className="flex items-center gap-2 shrink-0 min-w-0">
@@ -391,15 +391,15 @@ export const AdvancedWorkspace: React.FC = () => {
             <span className="hidden md:inline">AI</span>
           </button>
 
-          {/* Presentation Mode */}
+          {/* Presentation / Hide Top Menus Mode */}
           <button
-            onClick={() => setIsPresentationMode((prev) => !prev)}
+            onClick={toggleTopMenus}
             className={`p-1.5 rounded-lg transition-all hidden sm:flex items-center justify-center ${
-              isPresentationMode
+              isTopMenusHidden
                 ? 'bg-amber-500 text-white shadow-sm'
                 : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
             }`}
-            title="Chế độ Giảng Dạy & Trình Chiếu"
+            title="Ẩn thanh menu trên cùng để mở rộng bảng viết (F5 / F9)"
           >
             <Monitor className="w-3.5 h-3.5" />
           </button>
@@ -426,9 +426,25 @@ export const AdvancedWorkspace: React.FC = () => {
           )}
         </div>
       </header>
+      )}
+
+      {/* Floating Restore Bar when Top Menus are hidden (non-whiteboard views; Whiteboard renders its own inside) */}
+      {isTopMenusHidden && mode !== 'whiteboard' && (
+        <div className="fixed top-2.5 right-3 z-50 flex items-center gap-1.5">
+          <LessonRecorderControl lessonTitle={drawingDoc.title} />
+          <button
+            onClick={toggleTopMenus}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-slate-100 border border-slate-700/80 shadow-xl text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md"
+            title="Hiện lại thanh công cụ menu trên cùng (F9)"
+          >
+            <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+            <span>Hiện menu</span>
+          </button>
+        </div>
+      )}
 
       {/* 2. Quick Math Annotation Bar (Available ONLY in 2D Geometry Mode) */}
-      {mode === 'geometry-2d' && (
+      {mode === 'geometry-2d' && !isTopMenusHidden && (
         <QuickMathToolsBar
           onAddRightAngle={() => {}}
           onAddAngleArc={() => {}}
@@ -444,7 +460,7 @@ export const AdvancedWorkspace: React.FC = () => {
       )}
 
       {/* 2.5 Secondary Dynamic Tool Options Strip (Freeform Drawing Mode) */}
-      {mode === 'freeform-draw' && <ContextualToolOptions />}
+      {mode === 'freeform-draw' && !isTopMenusHidden && <ContextualToolOptions />}
 
       {/* 3. Main Workspace Body based on Mode */}
       <div className="flex-1 relative overflow-hidden flex">

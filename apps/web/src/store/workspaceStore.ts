@@ -30,10 +30,13 @@ interface WorkspaceState {
   tool2D: Tool2D;
   toolStatus: string;
   active3DPreset?: string;
+  isTopMenusHidden: boolean;
   setMode: (mode: WorkspaceMode) => void;
   setTool2D: (tool: Tool2D) => void;
   setToolStatus: (status: string) => void;
   setActive3DPreset: (preset: string) => void;
+  setTopMenusHidden: (hidden: boolean) => void;
+  toggleTopMenus: () => void;
 
   // Global Algebra Parameters (e.g. a = 1, m = 2) shared with Graphing & 2D Geometry
   parameters: Record<string, number>;
@@ -61,10 +64,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   tool2D: 'select',
   toolStatus: '',
   active3DPreset: undefined,
+  isTopMenusHidden: false,
   setMode: (mode) => set({ mode }),
   setTool2D: (tool2D) => set({ tool2D }),
   setToolStatus: (toolStatus) => set({ toolStatus }),
   setActive3DPreset: (active3DPreset) => set({ active3DPreset }),
+  setTopMenusHidden: (isTopMenusHidden) => set({ isTopMenusHidden }),
+  toggleTopMenus: () => set((s) => ({ isTopMenusHidden: !s.isTopMenusHidden })),
 
   parameters: {
     a: 1,

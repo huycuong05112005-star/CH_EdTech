@@ -45,7 +45,9 @@ import {
   Hand,
   ZoomIn,
   ZoomOut,
+  ChevronUp,
 } from 'lucide-react';
+import { LessonRecorderControl } from '../../components/workspace/LessonRecorderControl';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { useDrawingStore } from '../../store/drawingStore';
 import { AnyDrawingObject } from '../../core/drawing/types';
@@ -283,7 +285,7 @@ export const WhiteboardCanvas: React.FC = () => {
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
-  const { setMode, setActive3DPreset } = useWorkspaceStore();
+  const { setMode, setActive3DPreset, isTopMenusHidden, toggleTopMenus } = useWorkspaceStore();
 
   const [tool, setTool] = useState<
     'select' | 'hand' | 'pen' | 'highlighter' | 'line' | 'arrow' | 'plane' | 'rect' | 'circle' | 'eraser' | 'text' | 'laser'
@@ -1995,7 +1997,8 @@ export const WhiteboardCanvas: React.FC = () => {
         }}
       />
 
-      {/* ZONE 1: SINGLE-ROW SCIENTIFIC STUDIO TOP BAR */}
+      {/* ZONE 1: SINGLE-ROW SCIENTIFIC STUDIO TOP BAR (collapsible to maximize writing area!) */}
+      {!isTopMenusHidden && (
       <header className="h-11 shrink-0 bg-slate-900/95 border-b border-slate-800 px-2.5 flex items-center justify-between gap-2 z-30 text-xs">
         {/* Left Cluster: Notebook + Inline File Rename + Open/Import + Save/Export */}
         <div className="flex items-center gap-1.5 min-w-0">
@@ -2337,8 +2340,32 @@ export const WhiteboardCanvas: React.FC = () => {
           >
             <Trash2 className="w-4 h-4" />
           </button>
+          <button
+            onClick={toggleTopMenus}
+            className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-semibold flex items-center gap-1"
+            title="Ẩn thanh công cụ menu trên cùng để mở rộng không gian viết (F9)"
+          >
+            <ChevronUp className="w-4 h-4" />
+            <span className="hidden lg:inline">Ẩn menu</span>
+          </button>
         </div>
       </header>
+      )}
+
+      {/* Floating Compact Restore Trigger when Top Menus are hidden */}
+      {isTopMenusHidden && (
+        <div className="fixed top-2.5 right-3 z-50 flex items-center gap-1.5">
+          <LessonRecorderControl lessonTitle={activeLesson.title} />
+          <button
+            onClick={toggleTopMenus}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-slate-100 border border-slate-700/80 shadow-xl text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md"
+            title="Hiện lại thanh công cụ menu trên cùng (F9)"
+          >
+            <ChevronDown className="w-3.5 h-3.5 text-sky-400" />
+            <span>Hiện menu</span>
+          </button>
+        </div>
+      )}
 
       {/* MAIN STUDIO WORKSPACE */}
       <div className="flex-1 flex min-h-0 relative">
