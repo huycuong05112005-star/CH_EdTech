@@ -18,30 +18,41 @@ import {
   RotateCw,
   Minus,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Layers,
   ArrowUpRight,
   Check,
   X,
+  BookOpen,
+  Plus,
+  Copy,
+  Type,
+  Calculator,
+  Wand2,
+  FilePlus2,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { useDrawingStore } from '../../store/drawingStore';
 import { AnyDrawingObject } from '../../core/drawing/types';
+import { recognizeSketch } from '../../core/drawing/algorithms';
 import { extractSketchGeometry, buildCustomSolidFromVertices } from '../../core/modeling3d/TrueSketchTo3D';
 import { GeometryCanvas3D } from './GeometryCanvas3D';
 import { polyhedronToGeometryDocument } from './GeometryWorkspace';
+import {
+  WhiteboardElement,
+  PaperStyle,
+  NotebookState,
+  loadNotebookState,
+  persistNotebookState,
+  createBlankPage,
+  createDefaultLesson,
+  drawPaperBackground,
+  strokeSmoothQuadraticPath,
+  getDefaultInkForPaper,
+} from '../../core/whiteboard/notebookEngine';
 
-export interface WhiteboardElement {
-  id: string;
-  type: 'freehand' | 'highlighter' | 'line' | 'plane' | 'rect' | 'circle' | 'text';
-  points: { x: number; y: number }[];
-  color: string;
-  lineWidth: number;
-  isDashed: boolean;
-  fillColor?: string;
-  fillOpacity?: number;
-  text?: string;
-  label?: string;
-}
+export type { WhiteboardElement };
 
 export interface DetectedShapeInfo {
   presetId: string;
@@ -224,21 +235,36 @@ export function classifyWhiteboardTopology(elements: WhiteboardElement[]): Detec
   };
 }
 
-const STORAGE_WHITEBOARD_KEY = 'ch_edtech_whiteboard_elements_v2';
+const PAPER_OPTIONS: { id: PaperStyle; label: string; badge: string }[] = [
+  { id: 'chalkboard', label: 'Bảng phấn tối', badge: 'Phấn' },
+  { id: 'grid', label: 'Vở ô ly', badge: 'Ô ly' },
+  { id: 'dot', label: 'Giấy chấm dot', badge: 'Chấm' },
+  { id: 'lined', label: 'Vở kẻ ngang', badge: 'Kẻ' },
+  { id: 'oxy', label: 'Hệ trục Oxy', badge: 'Oxy' },
+  { id: 'white', label: 'Bảng trắng', badge: 'Trắng' },
+];
+
+const QUICK_MATH_SYMBOLS = ['⊥', '∥', '△', '∠', '⇒', '⇔', '√', 'π', 'x²', '∈', '°', 'S.ABCD'];
 
 export const WhiteboardCanvas: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const { setMode, setActive3DPreset } = useWorkspaceStore();
 
-  const [tool, setTool] = useState<'pen' | 'line' | 'plane' | 'rect' | 'circle' | 'highlighter' | 'eraser'>('pen');
+  const [tool, setTool] = useState<'pen' | 'line' | 'plane' | 'rect' | 'circle' | 'highlighter' | 'eraser' | 'text' | 'laser'>('pen');
   const [color, setColor] = useState<string>('#ffffff');
   const [lineWidth, setLineWidth] = useState<number>(3);
   const [isDashed, setIsDashed] = useState<boolean>(false);
+  const [autoSnap, setAutoSnap] = useState<boolean>(true);
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState<boolean>(false);
+  const [showNotebookSidebar, setShowNotebookSidebar] = useState<boolean>(false);
   const [showInline3D, setShowInline3D] = useState<boolean>(false);
   const [autoRotateInline, setAutoRotateInline] = useState<boolean>(false);
   const [is3DModalOpen, setIs3DModalOpen] = useState<boolean>(false);
   const [selected3DPreset, setSelected3DPreset] = useState<string>('prism');
+  const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null);
+  const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState<string>('');
   const [detectedShape, setDetectedShape] = useState<DetectedShapeInfo>({
     presetId: 'prism',
     title: "Hình Lăng Trụ Đứng Tam Giác ABC.A'B'C'",
@@ -246,17 +272,40 @@ export const WhiteboardCanvas: React.FC = () => {
     reason: 'Phát hiện cấu trúc lăng trụ đứng 6 đỉnh, 9 cạnh chuẩn SGK.',
   });
 
-  // Vector strokes history
-  const [elements, setElements] = useState<WhiteboardElement[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_WHITEBOARD_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {}
-    return [];
-  });
+  // Multi-lesson, multi-page notebook state persisted debounced to localStorage
+  const [notebook, setNotebook] = useState<NotebookState>(() => loadNotebookState());
+
+  const activeLesson = useMemo(
+    () => notebook.lessons.find((l) => l.id === notebook.activeLessonId) || notebook.lessons[0],
+    [notebook]
+  );
+  const activePage = useMemo(
+    () => activeLesson.pages.find((p) => p.id === activeLesson.activePageId) || activeLesson.pages[0],
+    [activeLesson]
+  );
+  const elements = activePage.elements;
+  const paperStyle = activePage.paperStyle;
+
+  const setElements = useCallback(
+    (updater: WhiteboardElement[] | ((prev: WhiteboardElement[]) => WhiteboardElement[])) => {
+      setNotebook((prev) => ({
+        ...prev,
+        lessons: prev.lessons.map((lesson) => {
+          if (lesson.id !== prev.activeLessonId) return lesson;
+          return {
+            ...lesson,
+            updatedAt: Date.now(),
+            pages: lesson.pages.map((page) => {
+              if (page.id !== lesson.activePageId) return page;
+              const nextElems = typeof updater === 'function' ? updater(page.elements) : updater;
+              return { ...page, elements: nextElems };
+            }),
+          };
+        }),
+      }));
+    },
+    []
+  );
 
   const [undoStack, setUndoStack] = useState<WhiteboardElement[][]>([]);
   const [redoStack, setRedoStack] = useState<WhiteboardElement[][]>([]);
@@ -264,26 +313,185 @@ export const WhiteboardCanvas: React.FC = () => {
   const isDrawingRef = useRef(false);
   const currentPointsRef = useRef<{ x: number; y: number }[]>([]);
   const startPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const holdTimerRef = useRef<number | null>(null);
+  const laserTrailRef = useRef<{ x: number; y: number; t: number }[]>([]);
 
   const colors = [
     { hex: '#ffffff', name: 'Trắng phấn' },
+    { hex: '#0f172a', name: 'Đen mực' },
     { hex: '#38bdf8', name: 'Xanh lam' },
+    { hex: '#2563eb', name: 'Xanh dương đậm' },
     { hex: '#fbbf24', name: 'Vàng phấn' },
     { hex: '#f43f5e', name: 'Đỏ san hô' },
-    { hex: '#34d399', name: 'Xanh ngọc' },
-    { hex: '#a855f7', name: 'Tím phấn' },
+    { hex: '#10b981', name: 'Xanh ngọc' },
   ];
 
-  // Save to localStorage whenever elements change
+  // Debounced persistence (zero lag while writing!)
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_WHITEBOARD_KEY, JSON.stringify(elements));
-    } catch (e) {
-      console.warn('Failed to save whiteboard to storage', e);
-    }
-  }, [elements]);
+    const t = window.setTimeout(() => persistNotebookState(notebook), 200);
+    return () => window.clearTimeout(t);
+  }, [notebook]);
 
-  // Redraw canvas
+  // Listen to Casio "Dán bảng" & math quick symbol drops
+  useEffect(() => {
+    const onInsertMath = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ text: string }>).detail;
+      if (!detail?.text) return;
+      const canvas = canvasRef.current;
+      const cx = canvas ? canvas.clientWidth * 0.35 : 240;
+      const cy = canvas ? canvas.clientHeight * 0.3 + (elements.length % 5) * 32 : 180;
+      setElements((prev) => [
+        ...prev,
+        {
+          id: `txt_${Date.now()}`,
+          type: 'text',
+          points: [{ x: cx, y: cy }],
+          color: paperStyle === 'chalkboard' ? '#fbbf24' : '#1d4ed8',
+          lineWidth: 2,
+          isDashed: false,
+          text: detail.text,
+          fontSize: 18,
+        },
+      ]);
+    };
+    window.addEventListener('ch-insert-math-text', onInsertMath);
+    return () => window.removeEventListener('ch-insert-math-text', onInsertMath);
+  }, [elements.length, paperStyle, setElements]);
+
+  // Fast single-key writing & geometry shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || (e.target as HTMLElement)?.isContentEditable) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo(); else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if (e.key === 'p' || e.key === 'P') setTool('pen');
+      else if (e.key === 'h' || e.key === 'H') setTool('highlighter');
+      else if (e.key === 'l' || e.key === 'L') setTool('line');
+      else if (e.key === 'm' || e.key === 'M') setTool('plane');
+      else if (e.key === 'r' || e.key === 'R') setTool('rect');
+      else if (e.key === 'c' || e.key === 'C') setTool('circle');
+      else if (e.key === 't' || e.key === 'T') setTool('text');
+      else if (e.key === 'e' || e.key === 'E') setTool('eraser');
+      else if (e.key === 'z' || e.key === 'Z') setTool('laser');
+      else if (e.key === 'd' || e.key === 'D') setIsDashed((v) => !v);
+      else if (e.key === '[') setLineWidth((w) => Math.max(1.5, w - 1));
+      else if (e.key === ']') setLineWidth((w) => Math.min(10, w + 1));
+      else if (e.key === 'PageDown') switchRelativePage(1);
+      else if (e.key === 'PageUp') switchRelativePage(-1);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  // Multi-lesson & multi-page actions
+  const switchPage = (pageId: string) => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setNotebook((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((l) => (l.id === prev.activeLessonId ? { ...l, activePageId: pageId } : l)),
+    }));
+  };
+
+  const switchRelativePage = (delta: number) => {
+    const idx = activeLesson.pages.findIndex((p) => p.id === activePage.id);
+    const nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < activeLesson.pages.length) {
+      switchPage(activeLesson.pages[nextIdx].id);
+    }
+  };
+
+  const addPage = (copyCurrent = false) => {
+    const newPage = copyCurrent
+      ? {
+          ...createBlankPage(activeLesson.pages.length + 1, activePage.paperStyle),
+          elements: activePage.elements.map((el) => ({ ...el, id: `${el.id}_copy_${Date.now()}` })),
+        }
+      : createBlankPage(activeLesson.pages.length + 1, activePage.paperStyle);
+
+    setUndoStack([]);
+    setRedoStack([]);
+    setNotebook((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((l) =>
+        l.id === prev.activeLessonId ? { ...l, pages: [...l.pages, newPage], activePageId: newPage.id } : l
+      ),
+    }));
+  };
+
+  const deletePage = (pageId: string) => {
+    if (activeLesson.pages.length <= 1) return;
+    setNotebook((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((l) => {
+        if (l.id !== prev.activeLessonId) return l;
+        const filtered = l.pages.filter((p) => p.id !== pageId);
+        const nextActive = l.activePageId === pageId ? filtered[0].id : l.activePageId;
+        return { ...l, pages: filtered, activePageId: nextActive };
+      }),
+    }));
+  };
+
+  const addLesson = () => {
+    const newLesson = createDefaultLesson(`Bài ${notebook.lessons.length + 1}: Bài học mới`, paperStyle);
+    setUndoStack([]);
+    setRedoStack([]);
+    setNotebook((prev) => ({
+      lessons: [...prev.lessons, newLesson],
+      activeLessonId: newLesson.id,
+    }));
+  };
+
+  const selectLesson = (lessonId: string) => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setNotebook((prev) => ({ ...prev, activeLessonId: lessonId }));
+  };
+
+  const deleteLesson = (lessonId: string) => {
+    if (notebook.lessons.length <= 1) return;
+    setNotebook((prev) => {
+      const remaining = prev.lessons.filter((l) => l.id !== lessonId);
+      return {
+        lessons: remaining,
+        activeLessonId: prev.activeLessonId === lessonId ? remaining[0].id : prev.activeLessonId,
+      };
+    });
+  };
+
+  const renameLesson = (lessonId: string, newTitle: string) => {
+    if (!newTitle.trim()) return;
+    setNotebook((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((l) => (l.id === lessonId ? { ...l, title: newTitle.trim() } : l)),
+    }));
+  };
+
+  const setPaperStyle = (style: PaperStyle) => {
+    const prevWasDark = paperStyle === 'chalkboard';
+    const nextIsDark = style === 'chalkboard';
+    if (prevWasDark !== nextIsDark) {
+      setColor(getDefaultInkForPaper(style));
+    }
+    setNotebook((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((l) =>
+        l.id === prev.activeLessonId
+          ? {
+              ...l,
+              pages: l.pages.map((p) => (p.id === l.activePageId ? { ...p, paperStyle: style } : p)),
+            }
+          : l
+      ),
+    }));
+  };
+
+  // Redraw committed layer only (paper pattern cached in O(1) GPU blit!)
   const redrawCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -294,44 +502,22 @@ export const WhiteboardCanvas: React.FC = () => {
     const height = canvas.clientHeight;
     const dpr = window.devicePixelRatio || 1;
 
-    // Reset and fill dark slate chalkboard
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, width, height);
+    drawPaperBackground(ctx, width, height, paperStyle);
 
-    // Chalk grid dots
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
-    const dotSpacing = 36;
-    for (let x = dotSpacing; x < width; x += dotSpacing) {
-      for (let y = dotSpacing; y < height; y += dotSpacing) {
-        ctx.fillRect(x, y, 1.5, 1.5);
-      }
-    }
-
-    // Render stored elements
+    // Render stored elements with smooth quadratic Bézier ink
     elements.forEach((elem) => {
       ctx.save();
       ctx.strokeStyle = elem.color;
-      ctx.fillStyle = elem.fillColor || 'transparent';
+      ctx.fillStyle = elem.fillColor || elem.color || 'transparent';
       ctx.lineWidth = elem.lineWidth;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      if (elem.isDashed) {
-        ctx.setLineDash([8, 6]);
-      } else {
-        ctx.setLineDash([]);
-      }
+      ctx.setLineDash(elem.isDashed ? [8, 6] : []);
 
       if (elem.type === 'freehand' || elem.type === 'highlighter') {
         if (elem.type === 'highlighter') ctx.globalAlpha = 0.35;
-        if (elem.points.length > 1) {
-          ctx.beginPath();
-          ctx.moveTo(elem.points[0].x, elem.points[0].y);
-          for (let i = 1; i < elem.points.length; i++) {
-            ctx.lineTo(elem.points[i].x, elem.points[i].y);
-          }
-          ctx.stroke();
-        }
+        strokeSmoothQuadraticPath(ctx, elem.points);
       } else if (elem.type === 'line') {
         if (elem.points.length >= 2) {
           ctx.beginPath();
@@ -340,7 +526,6 @@ export const WhiteboardCanvas: React.FC = () => {
           ctx.stroke();
         }
       } else if (elem.type === 'plane') {
-        // Tilted parallelogram for plane (P)
         if (elem.points.length >= 4) {
           ctx.beginPath();
           ctx.moveTo(elem.points[0].x, elem.points[0].y);
@@ -356,26 +541,32 @@ export const WhiteboardCanvas: React.FC = () => {
           }
           ctx.stroke();
 
-          // Draw (P) arc at bottom left corner
           const bl = elem.points[3];
           ctx.beginPath();
           ctx.arc(bl.x, bl.y, 22, -0.9, 0);
           ctx.stroke();
 
-          // Label (P)
           ctx.font = 'bold 15px sans-serif';
           ctx.fillStyle = elem.color;
           ctx.fillText(elem.label || '(P)', bl.x + 12, bl.y - 14);
+        } else if (elem.points.length === 3) {
+          ctx.beginPath();
+          ctx.moveTo(elem.points[0].x, elem.points[0].y);
+          ctx.lineTo(elem.points[1].x, elem.points[1].y);
+          ctx.lineTo(elem.points[2].x, elem.points[2].y);
+          ctx.closePath();
+          ctx.stroke();
         }
       } else if (elem.type === 'rect') {
         if (elem.points.length >= 2) {
           const p1 = elem.points[0];
           const p2 = elem.points[1];
-          const rx = Math.min(p1.x, p2.x);
-          const ry = Math.min(p1.y, p2.y);
-          const rw = Math.abs(p2.x - p1.x);
-          const rh = Math.abs(p2.y - p1.y);
-          ctx.strokeRect(rx, ry, rw, rh);
+          ctx.strokeRect(
+            Math.min(p1.x, p2.x),
+            Math.min(p1.y, p2.y),
+            Math.abs(p2.x - p1.x),
+            Math.abs(p2.y - p1.y)
+          );
         }
       } else if (elem.type === 'circle') {
         if (elem.points.length >= 2) {
@@ -387,30 +578,37 @@ export const WhiteboardCanvas: React.FC = () => {
           ctx.stroke();
         }
       } else if (elem.type === 'text') {
-        ctx.font = 'bold 16px sans-serif';
+        const fSize = elem.fontSize || 17;
+        ctx.font = `600 ${fSize}px system-ui, -apple-system, sans-serif`;
         ctx.fillStyle = elem.color;
-        ctx.fillText(elem.text || '', elem.points[0].x, elem.points[0].y);
+        const lines = (elem.text || '').split('\n');
+        lines.forEach((ln, li) => {
+          ctx.fillText(ln, elem.points[0].x, elem.points[0].y + li * (fSize + 6));
+        });
       }
       ctx.restore();
     });
-  }, [elements]);
+  }, [elements, paperStyle]);
 
-  // Resize canvas when mounted or window changes
+  // Resize both committed & active overlay canvases cleanly
   useEffect(() => {
     const canvas = canvasRef.current;
+    const overlay = overlayCanvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = canvas.clientWidth * dpr;
-    canvas.height = canvas.clientHeight * dpr;
-    redrawCanvas();
 
     const handleResize = () => {
       if (!canvas) return;
       canvas.width = canvas.clientWidth * dpr;
       canvas.height = canvas.clientHeight * dpr;
+      if (overlay) {
+        overlay.width = overlay.clientWidth * dpr;
+        overlay.height = overlay.clientHeight * dpr;
+      }
       redrawCanvas();
     };
 
+    handleResize();
     window.addEventListener('resize', handleResize);
     const resizeObs = new ResizeObserver(() => handleResize());
     resizeObs.observe(canvas);
@@ -420,8 +618,111 @@ export const WhiteboardCanvas: React.FC = () => {
     };
   }, [redrawCanvas]);
 
+  // Fading Laser Pointer Animation Loop (only runs while laser points are visible)
+  const renderOverlayFrame = useCallback(
+    (curPt?: { x: number; y: number }) => {
+      const overlay = overlayCanvasRef.current;
+      if (!overlay) return;
+      const ctx = overlay.getContext('2d');
+      if (!ctx) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = overlay.clientWidth;
+      const h = overlay.clientHeight;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      // 1. Render fading Laser Pointer beam
+      const now = Date.now();
+      laserTrailRef.current = laserTrailRef.current.filter((p) => now - p.t < 900);
+      if (laserTrailRef.current.length > 1) {
+        ctx.save();
+        for (let i = 1; i < laserTrailRef.current.length; i++) {
+          const p0 = laserTrailRef.current[i - 1];
+          const p1 = laserTrailRef.current[i];
+          const alpha = Math.max(0, 1 - (now - p1.t) / 900);
+          ctx.strokeStyle = `rgba(244, 63, 94, ${alpha})`;
+          ctx.lineWidth = 5 * alpha + 1;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        }
+        const tip = laserTrailRef.current[laserTrailRef.current.length - 1];
+        ctx.fillStyle = '#fb7185';
+        ctx.beginPath();
+        ctx.arc(tip.x, tip.y, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (!isDrawingRef.current) return;
+
+      // 2. Render active stroke or shape preview ONLY on overlay canvas (0 lag!)
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = tool === 'highlighter' ? lineWidth * 3.5 : lineWidth;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (tool === 'highlighter') ctx.globalAlpha = 0.35;
+      ctx.setLineDash(isDashed ? [8, 6] : []);
+
+      if (tool === 'pen' || tool === 'highlighter') {
+        strokeSmoothQuadraticPath(ctx, currentPointsRef.current);
+      } else if (curPt) {
+        const sx = startPosRef.current.x;
+        const sy = startPosRef.current.y;
+        const x = curPt.x;
+        const y = curPt.y;
+        if (tool === 'line') {
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        } else if (tool === 'plane') {
+          const pw = Math.max(Math.abs(x - sx), 40);
+          const ph = Math.max(Math.abs(y - sy), 30);
+          const skew = ph * 0.55;
+          const minX = Math.min(sx, x);
+          const minY = Math.min(sy, y);
+          ctx.beginPath();
+          ctx.moveTo(minX + skew, minY);
+          ctx.lineTo(minX + pw + skew, minY);
+          ctx.lineTo(minX + pw, minY + ph);
+          ctx.lineTo(minX, minY + ph);
+          ctx.closePath();
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.14;
+          ctx.fill();
+          ctx.globalAlpha = 1.0;
+          ctx.stroke();
+        } else if (tool === 'rect') {
+          ctx.strokeRect(Math.min(sx, x), Math.min(sy, y), Math.abs(x - sx), Math.abs(y - sy));
+        } else if (tool === 'circle') {
+          const r = Math.hypot(x - sx, y - sy);
+          ctx.beginPath();
+          ctx.arc(sx, sy, r, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    },
+    [color, isDashed, lineWidth, tool]
+  );
+
+  useEffect(() => {
+    if (tool !== 'laser') return;
+    let rafId: number;
+    const tick = () => {
+      if (laserTrailRef.current.length > 0) renderOverlayFrame();
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [tool, renderOverlayFrame]);
+
   const commitToHistory = () => {
-    setUndoStack((prev) => [...prev, elements]);
+    setUndoStack((prev) => [...prev.slice(-29), elements]);
     setRedoStack([]);
   };
 
@@ -441,17 +742,59 @@ export const WhiteboardCanvas: React.FC = () => {
     setElements(next);
   };
 
-  // Pointer interactions
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const commitTextDraft = () => {
+    if (!textDraft) return;
+    const trimmed = textDraft.value.trim();
+    if (trimmed) {
+      commitToHistory();
+      setElements((prev) => [
+        ...prev,
+        {
+          id: `txt_${Date.now()}`,
+          type: 'text',
+          points: [{ x: textDraft.x, y: textDraft.y + 18 }],
+          color,
+          lineWidth: 2,
+          isDashed: false,
+          text: trimmed,
+          fontSize: 18,
+        },
+      ]);
+    }
+    setTextDraft(null);
+  };
+
+  const eraseAt = (x: number, y: number) => {
+    const radius = 24;
+    setElements((prev) =>
+      prev.filter((el) => !el.points.some((p) => Math.hypot(p.x - x, p.y - y) < radius))
+    );
+  };
+
+  // High-frequency Pointer interactions (supports Stylus, Touch, Mouse + Coalesced Events)
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
+    if (tool === 'text') {
+      if (textDraft) commitTextDraft();
+      setTextDraft({ x, y, value: '' });
+      return;
+    }
+
+    canvas.setPointerCapture?.(e.pointerId);
     isDrawingRef.current = true;
     startPosRef.current = { x, y };
     currentPointsRef.current = [{ x, y }];
+
+    if (tool === 'laser') {
+      laserTrailRef.current.push({ x, y, t: Date.now() });
+      renderOverlayFrame({ x, y });
+      return;
+    }
 
     if (tool === 'eraser') {
       commitToHistory();
@@ -459,22 +802,22 @@ export const WhiteboardCanvas: React.FC = () => {
     }
   };
 
-  const eraseAt = (x: number, y: number) => {
-    const radius = 24;
-    setElements((prev) =>
-      prev.filter((el) => {
-        return !el.points.some((p) => Math.hypot(p.x - x, p.y - y) < radius);
-      })
-    );
-  };
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawingRef.current) return;
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    if (tool === 'laser') {
+      if (isDrawingRef.current) {
+        laserTrailRef.current.push({ x, y, t: Date.now() });
+        renderOverlayFrame({ x, y });
+      }
+      return;
+    }
+
+    if (!isDrawingRef.current) return;
 
     if (tool === 'eraser') {
       eraseAt(x, y);
@@ -482,86 +825,47 @@ export const WhiteboardCanvas: React.FC = () => {
     }
 
     if (tool === 'pen' || tool === 'highlighter') {
-      currentPointsRef.current.push({ x, y });
-      // Live draw incremental stroke
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      const dpr = window.devicePixelRatio || 1;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.save();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = tool === 'highlighter' ? lineWidth * 3.5 : lineWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      if (tool === 'highlighter') ctx.globalAlpha = 0.35;
-      if (isDashed) ctx.setLineDash([8, 6]);
-      else ctx.setLineDash([]);
-
-      const pts = currentPointsRef.current;
-      if (pts.length >= 2) {
-        ctx.beginPath();
-        ctx.moveTo(pts[pts.length - 2].x, pts[pts.length - 2].y);
-        ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
-        ctx.stroke();
+      const native = e.nativeEvent as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] };
+      const coalesced = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null;
+      if (coalesced && coalesced.length > 0) {
+        for (const ce of coalesced) {
+          currentPointsRef.current.push({ x: ce.clientX - rect.left, y: ce.clientY - rect.top });
+        }
+      } else {
+        currentPointsRef.current.push({ x, y });
       }
-      ctx.restore();
+
+      // Reset Hold-to-Snap timer while pen is moving
+      if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+      if (tool === 'pen' && autoSnap) {
+        holdTimerRef.current = window.setTimeout(() => {
+          if (!isDrawingRef.current || currentPointsRef.current.length < 6) return;
+          const rec = recognizeSketch(currentPointsRef.current.map((p) => ({ ...p, pressure: 0.5, time: 0 })));
+          if (rec.recognized && rec.type === 'segment') {
+            const pFirst = currentPointsRef.current[0];
+            const pLast = currentPointsRef.current[currentPointsRef.current.length - 1];
+            currentPointsRef.current = [pFirst, pLast];
+            renderOverlayFrame();
+          } else if (rec.recognized && rec.type === 'polygon' && rec.detectedVertices) {
+            currentPointsRef.current = [...rec.detectedVertices, rec.detectedVertices[0]];
+            renderOverlayFrame();
+          }
+        }, 360);
+      }
+
+      renderOverlayFrame();
     } else {
-      // Shape live preview: redraw base canvas then draw preview overlay
-      redrawCanvas();
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      const dpr = window.devicePixelRatio || 1;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.save();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = lineWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      if (isDashed) ctx.setLineDash([8, 6]);
-      else ctx.setLineDash([]);
-
-      const sx = startPosRef.current.x;
-      const sy = startPosRef.current.y;
-
-      if (tool === 'line') {
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-      } else if (tool === 'plane') {
-        const w = Math.max(Math.abs(x - sx), 40);
-        const h = Math.max(Math.abs(y - sy), 30);
-        const skew = h * 0.55;
-        const minX = Math.min(sx, x);
-        const minY = Math.min(sy, y);
-        ctx.beginPath();
-        ctx.moveTo(minX + skew, minY);
-        ctx.lineTo(minX + w + skew, minY);
-        ctx.lineTo(minX + w, minY + h);
-        ctx.lineTo(minX, minY + h);
-        ctx.closePath();
-        ctx.fillStyle = color;
-        ctx.globalAlpha = 0.12;
-        ctx.fill();
-        ctx.globalAlpha = 1.0;
-        ctx.stroke();
-      } else if (tool === 'rect') {
-        ctx.strokeRect(Math.min(sx, x), Math.min(sy, y), Math.abs(x - sx), Math.abs(y - sy));
-      } else if (tool === 'circle') {
-        const r = Math.hypot(x - sx, y - sy);
-        ctx.beginPath();
-        ctx.arc(sx, sy, r, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
+      renderOverlayFrame({ x, y });
     }
   };
 
-  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
-
-    if (tool === 'eraser') return;
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -571,14 +875,97 @@ export const WhiteboardCanvas: React.FC = () => {
     const sx = startPosRef.current.x;
     const sy = startPosRef.current.y;
 
+    // Clear active overlay immediately
+    const overlay = overlayCanvasRef.current;
+    if (overlay) {
+      const octx = overlay.getContext('2d');
+      octx?.clearRect(0, 0, overlay.width, overlay.height);
+    }
+
+    if (tool === 'eraser' || tool === 'laser' || tool === 'text') return;
+
     commitToHistory();
 
     if (tool === 'pen' || tool === 'highlighter') {
-      if (currentPointsRef.current.length > 1) {
+      const pts = currentPointsRef.current;
+      if (pts.length > 1) {
+        if (tool === 'pen' && autoSnap && pts.length >= 8) {
+          const rec = recognizeSketch(pts.map((p) => ({ ...p, pressure: 0.5, time: 0 })));
+          if (rec.recognized && rec.type === 'segment') {
+            setElements((prev) => [
+              ...prev,
+              {
+                id: `elem_${Date.now()}`,
+                type: 'line',
+                points: [pts[0], pts[pts.length - 1]],
+                color,
+                lineWidth,
+                isDashed,
+              },
+            ]);
+            currentPointsRef.current = [];
+            return;
+          }
+          if (rec.recognized && (rec.type === 'triangle' || rec.type === 'polygon') && rec.detectedVertices && rec.detectedVertices.length >= 3) {
+            const verts = rec.detectedVertices;
+            setElements((prev) => [
+              ...prev,
+              {
+                id: `poly_${Date.now()}`,
+                type: 'freehand',
+                points: [...verts, verts[0]],
+                color,
+                lineWidth,
+                isDashed,
+              },
+            ]);
+            currentPointsRef.current = [];
+            return;
+          }
+          if (rec.recognized && rec.type === 'rect') {
+            const xs = pts.map((p) => p.x);
+            const ys = pts.map((p) => p.y);
+            setElements((prev) => [
+              ...prev,
+              {
+                id: `rect_${Date.now()}`,
+                type: 'rect',
+                points: [
+                  { x: Math.min(...xs), y: Math.min(...ys) },
+                  { x: Math.max(...xs), y: Math.max(...ys) },
+                ],
+                color,
+                lineWidth,
+                isDashed,
+              },
+            ]);
+            currentPointsRef.current = [];
+            return;
+          }
+          if (rec.recognized && rec.type === 'circle') {
+            const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+            const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+            const r = pts.reduce((s, p) => s + Math.hypot(p.x - cx, p.y - cy), 0) / pts.length;
+            setElements((prev) => [
+              ...prev,
+              {
+                id: `cir_${Date.now()}`,
+                type: 'circle',
+                points: [{ x: cx, y: cy }, { x: cx + r, y: cy }],
+                color,
+                lineWidth,
+                isDashed,
+              },
+            ]);
+            currentPointsRef.current = [];
+            return;
+          }
+        }
+
         const newEl: WhiteboardElement = {
           id: `elem_${Date.now()}`,
           type: tool === 'highlighter' ? 'highlighter' : 'freehand',
-          points: [...currentPointsRef.current],
+          points: [...pts],
           color,
           lineWidth: tool === 'highlighter' ? lineWidth * 3.5 : lineWidth,
           isDashed,
@@ -1108,20 +1495,229 @@ export const WhiteboardCanvas: React.FC = () => {
     setIs3DModalOpen(false);
   };
 
+  const activePageIdx = activeLesson.pages.findIndex((p) => p.id === activePage.id);
+
+  const insertMathSymbol = (sym: string) => {
+    if (textDraft) {
+      setTextDraft((prev) => (prev ? { ...prev, value: prev.value + sym } : null));
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('ch-insert-math-text', { detail: { text: sym } }));
+  };
+
   return (
-    <div className="relative w-full h-full bg-slate-900 overflow-hidden font-sans select-none flex">
+    <div className="relative w-full h-full bg-slate-950 overflow-hidden font-sans select-none flex">
+      {/* Collapsible Multi-Lesson & Multi-Page Notebook Sidebar (qnote.vn inspired) */}
+      {showNotebookSidebar && (
+        <aside className="w-64 shrink-0 h-full bg-slate-900 border-r border-slate-800 flex flex-col z-30 text-xs">
+          <div className="h-11 px-3 border-b border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-1.5 font-bold text-slate-100">
+              <BookOpen className="w-4 h-4 text-sky-400" />
+              <span>Sổ Tay Bài Học</span>
+            </div>
+            <button
+              onClick={() => setShowNotebookSidebar(false)}
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
+              title="Thu gọn sổ tay"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Lessons List */}
+          <div className="flex-1 overflow-y-auto p-2 space-y-3">
+            <div>
+              <div className="flex items-center justify-between px-1.5 mb-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Bài học ({notebook.lessons.length})
+                </span>
+                <button
+                  onClick={addLesson}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1 text-[11px]"
+                  title="Tạo bài học mới"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Bài mới</span>
+                </button>
+              </div>
+              <div className="space-y-1">
+                {notebook.lessons.map((lesson) => {
+                  const isCurrent = lesson.id === activeLesson.id;
+                  return (
+                    <div
+                      key={lesson.id}
+                      onClick={() => selectLesson(lesson.id)}
+                      onDoubleClick={() => {
+                        setEditingLessonId(lesson.id);
+                        setEditingTitle(lesson.title);
+                      }}
+                      className={`group rounded-lg px-2.5 py-2 cursor-pointer border transition-colors ${
+                        isCurrent
+                          ? 'bg-sky-950/70 border-sky-500/70 text-white'
+                          : 'bg-slate-800/40 border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {editingLessonId === lesson.id ? (
+                        <input
+                          autoFocus
+                          value={editingTitle}
+                          onChange={(e) => setEditingTitle(e.target.value)}
+                          onBlur={() => {
+                            renameLesson(lesson.id, editingTitle);
+                            setEditingLessonId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              renameLesson(lesson.id, editingTitle);
+                              setEditingLessonId(null);
+                            } else if (e.key === 'Escape') {
+                              setEditingLessonId(null);
+                            }
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-full bg-slate-950 border border-sky-500 rounded px-1.5 py-0.5 text-xs text-white focus:outline-none"
+                        />
+                      ) : (
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-semibold truncate">{lesson.title}</span>
+                          {notebook.lessons.length > 1 && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteLesson(lesson.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-400"
+                              title="Xóa bài học"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      <div className="text-[10px] text-slate-400 mt-0.5">{lesson.pages.length} trang viết</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Pages of Active Lesson */}
+            <div className="pt-2 border-t border-slate-800">
+              <div className="flex items-center justify-between px-1.5 mb-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Trang viết ({activeLesson.pages.length})
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => addPage(true)}
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
+                    title="Nhân bản trang hiện tại"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                  <button
+                    onClick={() => addPage(false)}
+                    className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-1 text-[11px]"
+                    title="Thêm trang mới"
+                  >
+                    <FilePlus2 className="w-3 h-3" />
+                    <span>+ Trang</span>
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                {activeLesson.pages.map((p, idx) => (
+                  <div
+                    key={p.id}
+                    onClick={() => switchPage(p.id)}
+                    className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer border ${
+                      p.id === activePage.id
+                        ? 'bg-emerald-950/60 border-emerald-500/70 text-emerald-200 font-semibold'
+                        : 'bg-slate-800/30 border-slate-800/70 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="truncate">
+                      Trang {idx + 1} · {p.elements.length} nét
+                    </span>
+                    {activeLesson.pages.length > 1 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deletePage(p.id);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-400"
+                        title="Xóa trang"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* Main Dual-Canvas Writing Area */}
       <div className="relative flex-1 h-full min-w-0">
       <canvas
         ref={canvasRef}
-        className="w-full h-full cursor-crosshair"
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
+        className="w-full h-full cursor-crosshair touch-none block"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+      />
+      <canvas
+        ref={overlayCanvasRef}
+        className="pointer-events-none absolute inset-0 w-full h-full"
       />
 
+      {/* Inline Click-to-Type Text Input */}
+      {textDraft && (
+        <textarea
+          autoFocus
+          rows={2}
+          value={textDraft.value}
+          onChange={(e) => setTextDraft({ ...textDraft, value: e.target.value })}
+          onBlur={commitTextDraft}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              commitTextDraft();
+            } else if (e.key === 'Escape') {
+              setTextDraft(null);
+            }
+          }}
+          placeholder="Nhập công thức / ghi chú (Enter xong)..."
+          style={{
+            left: Math.max(12, textDraft.x),
+            top: Math.max(56, textDraft.y),
+            color: paperStyle === 'chalkboard' ? '#ffffff' : '#0f172a',
+          }}
+          className="absolute z-30 min-w-[210px] max-w-sm px-2.5 py-1.5 rounded-lg border-2 border-sky-500 bg-slate-900/90 text-sm font-medium shadow-xl focus:outline-none backdrop-blur-xs"
+        />
+      )}
+
       {/* Floating Blackboard Toolbar */}
-      <div className="absolute top-3 left-1/2 transform -translate-x-1/2 flex items-center space-x-1.5 bg-slate-800/95 backdrop-blur-md border border-slate-700/80 p-1.5 rounded-xl shadow-2xl text-xs z-20 transition-all">
+      <div className="absolute top-3 left-1/2 transform -translate-x-1/2 flex flex-wrap items-center justify-center gap-1 bg-slate-800/95 backdrop-blur-md border border-slate-700/80 p-1.5 rounded-xl shadow-2xl text-xs z-20 transition-all max-w-[96vw]">
+        {/* Sổ Tay Bài Học Toggle */}
+        <button
+          onClick={() => setShowNotebookSidebar((v) => !v)}
+          className={`px-2 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-colors ${
+            showNotebookSidebar
+              ? 'bg-sky-600 text-white shadow-xs'
+              : 'bg-slate-700/80 text-slate-200 hover:bg-slate-600'
+          }`}
+          title="Mở Sổ Tay Bài Học & Trang Viết"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Bài Học ({notebook.lessons.length})</span>
+        </button>
+
+        <div className="h-4 w-px bg-slate-700 mx-0.5" />
+
         {/* Undo / Redo */}
         <button
           onClick={handleUndo}
@@ -1148,7 +1744,7 @@ export const WhiteboardCanvas: React.FC = () => {
           className={`p-1.5 rounded-lg transition-colors ${
             tool === 'pen' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
           }`}
-          title="Bút phấn vẽ tự do"
+          title="Bút phấn vẽ tự do (P)"
         >
           <PenTool className="w-4 h-4" />
         </button>
@@ -1159,7 +1755,7 @@ export const WhiteboardCanvas: React.FC = () => {
           className={`p-1.5 rounded-lg transition-colors ${
             tool === 'highlighter' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
           }`}
-          title="Bút dạ quang phấn"
+          title="Bút dạ quang (H)"
         >
           <Highlighter className="w-4 h-4" />
         </button>
@@ -1170,7 +1766,7 @@ export const WhiteboardCanvas: React.FC = () => {
           className={`p-1.5 rounded-lg transition-colors ${
             tool === 'line' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
           }`}
-          title="Thước thẳng / Đoạn thẳng"
+          title="Thước thẳng / Đoạn thẳng (L)"
         >
           <Minus className="w-4 h-4" />
         </button>
@@ -1183,10 +1779,10 @@ export const WhiteboardCanvas: React.FC = () => {
               ? 'bg-sky-500 text-white shadow-md'
               : 'bg-sky-950/60 text-sky-300 border border-sky-800/60 hover:bg-sky-900/60'
           }`}
-          title="Dựng Mặt Phẳng (P): Kéo trên bảng để vẽ mặt phẳng nghiêng 3D"
+          title="Dựng Mặt Phẳng (P) (M)"
         >
           <Layers className="w-4 h-4" />
-          <span>Mặt Phẳng (P)</span>
+          <span className="hidden md:inline">Mặt Phẳng (P)</span>
         </button>
 
         {/* 4. Rectangle */}
@@ -1195,7 +1791,7 @@ export const WhiteboardCanvas: React.FC = () => {
           className={`p-1.5 rounded-lg transition-colors ${
             tool === 'rect' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
           }`}
-          title="Hình chữ nhật"
+          title="Hình chữ nhật (R)"
         >
           <Square className="w-4 h-4" />
         </button>
@@ -1206,9 +1802,31 @@ export const WhiteboardCanvas: React.FC = () => {
           className={`p-1.5 rounded-lg transition-colors ${
             tool === 'circle' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
           }`}
-          title="Đường tròn"
+          title="Đường tròn (C)"
         >
           <Circle className="w-4 h-4" />
+        </button>
+
+        {/* 5b. Inline Text */}
+        <button
+          onClick={() => setTool('text')}
+          className={`p-1.5 rounded-lg transition-colors ${
+            tool === 'text' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
+          }`}
+          title="Viết chữ / Công thức nhanh (T)"
+        >
+          <Type className="w-4 h-4" />
+        </button>
+
+        {/* 5c. Laser Pointer */}
+        <button
+          onClick={() => setTool('laser')}
+          className={`p-1.5 rounded-lg transition-colors ${
+            tool === 'laser' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-400 hover:text-rose-300 hover:bg-slate-700'
+          }`}
+          title="Bút chỉ Laser giảng bài (Z)"
+        >
+          <Sparkles className="w-4 h-4" />
         </button>
 
         {/* 6. Nét Đứt (- - -) Toggle */}
@@ -1219,9 +1837,23 @@ export const WhiteboardCanvas: React.FC = () => {
               ? 'bg-amber-500/20 text-amber-300 border-amber-500/80'
               : 'border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-white'
           }`}
-          title="Chuyển chế độ Nét đứt (- - -) cho cạnh khuất hoặc đường xuyên qua mặt phẳng"
+          title="Chế độ Nét đứt (- - -) (D)"
         >
           {isDashed ? '- - Nét Đứt' : '— Nét Liền'}
+        </button>
+
+        {/* 6b. Smart Ink Auto-Snap */}
+        <button
+          onClick={() => setAutoSnap((v) => !v)}
+          className={`px-2 py-1 rounded-lg text-xs font-bold border flex items-center gap-1 transition-colors ${
+            autoSnap
+              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60'
+              : 'border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-white'
+          }`}
+          title="Tự động nắn nét thẳng/đa giác/tròn khi vẽ tay"
+        >
+          <Wand2 className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Nắn nét</span>
         </button>
 
         {/* 7. Eraser */}
@@ -1230,7 +1862,7 @@ export const WhiteboardCanvas: React.FC = () => {
           className={`p-1.5 rounded-lg transition-colors ${
             tool === 'eraser' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
           }`}
-          title="Tẩy phấn"
+          title="Tẩy (E)"
         >
           <Eraser className="w-4 h-4" />
         </button>
@@ -1244,7 +1876,7 @@ export const WhiteboardCanvas: React.FC = () => {
               key={c.hex}
               onClick={() => setColor(c.hex)}
               className={`w-4 h-4 rounded-full border-2 transition-transform ${
-                color === c.hex ? 'border-primary-400 scale-125 ring-2 ring-primary-500/40' : 'border-transparent hover:scale-110'
+                color === c.hex ? 'border-primary-400 scale-125 ring-2 ring-primary-500/40' : 'border-slate-500/40 hover:scale-110'
               }`}
               style={{ backgroundColor: c.hex }}
               title={c.name}
@@ -1331,6 +1963,16 @@ export const WhiteboardCanvas: React.FC = () => {
           )}
         </div>
 
+        {/* Casio fx-580VN X Quick Toggle */}
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent('ch-toggle-casio'))}
+          className="px-2 py-1.5 rounded-lg bg-emerald-950/70 text-emerald-300 border border-emerald-700/70 hover:bg-emerald-900/70 font-bold flex items-center gap-1 text-xs"
+          title="Mở Máy Tính Casio fx-580VN X"
+        >
+          <Calculator className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Casio</span>
+        </button>
+
         {/* Inline 360° Preview Toggle */}
         <button
           onClick={() => setShowInline3D((v) => !v)}
@@ -1359,17 +2001,87 @@ export const WhiteboardCanvas: React.FC = () => {
         <button
           onClick={handleClear}
           className="p-1.5 rounded-lg text-rose-400 hover:text-rose-200 hover:bg-rose-950/50"
-          title="Xóa sạch bảng"
+          title="Xóa sạch trang hiện tại"
         >
           <Trash2 className="w-4 h-4" />
         </button>
         <button
           onClick={handleDownload}
           className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700"
-          title="Tải ảnh bảng phấn PNG"
+          title="Tải ảnh trang bảng PNG"
         >
           <Download className="w-4 h-4" />
         </button>
+      </div>
+
+      {/* Bottom Floating Bar: Multi-Page Switcher, Paper Templates & Quick Math Symbols */}
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-1.5 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 px-2.5 py-1.5 rounded-xl shadow-2xl text-xs max-w-[95vw]">
+        {/* Page Switcher */}
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => switchRelativePage(-1)}
+            disabled={activePageIdx <= 0}
+            className="p-1 rounded hover:bg-slate-700 text-slate-300 disabled:opacity-30"
+            title="Trang trước (PageUp)"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-100 font-bold tabular-nums">
+            Trang {activePageIdx + 1}/{activeLesson.pages.length}
+          </span>
+          <button
+            onClick={() => switchRelativePage(1)}
+            disabled={activePageIdx >= activeLesson.pages.length - 1}
+            className="p-1 rounded hover:bg-slate-700 text-slate-300 disabled:opacity-30"
+            title="Trang sau (PageDown)"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => addPage(false)}
+            className="ml-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1"
+            title="Thêm trang mới vào bài học hiện tại"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Trang mới</span>
+          </button>
+        </div>
+
+        <div className="h-4 w-px bg-slate-700" />
+
+        {/* Paper Templates */}
+        <div className="flex items-center gap-1">
+          {PAPER_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              onClick={() => setPaperStyle(opt.id)}
+              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                paperStyle === opt.id
+                  ? 'bg-sky-600 text-white'
+                  : 'bg-slate-800/80 text-slate-400 hover:text-white hover:bg-slate-700'
+              }`}
+              title={opt.label}
+            >
+              {opt.badge}
+            </button>
+          ))}
+        </div>
+
+        <div className="hidden md:block h-4 w-px bg-slate-700" />
+
+        {/* Quick Math Symbols Strip */}
+        <div className="hidden md:flex items-center gap-0.5">
+          {QUICK_MATH_SYMBOLS.map((sym) => (
+            <button
+              key={sym}
+              onClick={() => insertMathSymbol(sym)}
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[11px] font-semibold"
+              title={`Chèn nhanh "${sym}"`}
+            >
+              {sym}
+            </button>
+          ))}
+        </div>
       </div>
       </div>
 

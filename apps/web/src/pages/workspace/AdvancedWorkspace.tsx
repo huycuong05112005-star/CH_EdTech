@@ -157,6 +157,23 @@ export const AdvancedWorkspace: React.FC = () => {
     setSelectedElementId(id);
   }, []);
 
+  // Global event listeners for Casio 580VN X toggle & F5 presentation mode
+  React.useEffect(() => {
+    const onToggleCasio = () => setIsCalculatorOpen((prev) => !prev);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F5') {
+        e.preventDefault();
+        setIsPresentationMode((prev) => !prev);
+      }
+    };
+    window.addEventListener('ch-toggle-casio', onToggleCasio);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('ch-toggle-casio', onToggleCasio);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
   // Support direct URL query parameter or path (e.g. /workspace?mode=geometry-3d or /workspace/3d)
   React.useEffect(() => {
     if (window.location.pathname.includes('/3d')) {

@@ -245,19 +245,28 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     const majorGrid = gridSize * 5;
 
     if (canvasBackground === 'dotted') {
-      // Dotted Grid
-      ctx.fillStyle = isDark ? 'rgba(100, 116, 139, 0.5)' : 'rgba(148, 163, 184, 0.6)';
-      const startX = Math.floor(visibleLeft / minorGrid) * minorGrid;
-      const endX = Math.ceil(visibleRight / minorGrid) * minorGrid;
-      const startY = Math.floor(visibleTop / minorGrid) * minorGrid;
-      const endY = Math.ceil(visibleBottom / minorGrid) * minorGrid;
-      const dotR = 1.0 / zoom;
-
-      for (let x = startX; x <= endX; x += minorGrid) {
-        for (let y = startY; y <= endY; y += minorGrid) {
-          ctx.beginPath();
-          ctx.arc(x, y, dotR, 0, Math.PI * 2);
-          ctx.fill();
+      // Cached single-call pattern tile for Dotted Grid (eliminates thousands of arc() calls per frame)
+      const tileSize = Math.max(8, minorGrid);
+      const tile = window.document.createElement('canvas');
+      tile.width = tileSize;
+      tile.height = tileSize;
+      const tctx = tile.getContext('2d');
+      if (tctx) {
+        tctx.fillStyle = isDark ? 'rgba(100, 116, 139, 0.5)' : 'rgba(148, 163, 184, 0.6)';
+        tctx.beginPath();
+        tctx.arc(tileSize / 2, tileSize / 2, Math.max(0.8, 1.1 / zoom), 0, Math.PI * 2);
+        tctx.fill();
+        const pat = ctx.createPattern(tile, 'repeat');
+        if (pat) {
+          ctx.fillStyle = pat;
+          const startX = Math.floor(visibleLeft / tileSize) * tileSize;
+          const startY = Math.floor(visibleTop / tileSize) * tileSize;
+          ctx.fillRect(
+            startX,
+            startY,
+            visibleRight - startX + tileSize,
+            visibleBottom - startY + tileSize
+          );
         }
       }
     } else if (canvasBackground === 'technical' || canvasBackground === 'dark') {
@@ -898,6 +907,22 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
         useDrawingStore.getState().setTool('shape_triangle');
       } else if (e.key === 'r' || e.key === 'R') {
         useDrawingStore.getState().setTool('shape_rect');
+      } else if (e.key === '1') {
+        useDrawingStore.getState().setTool('select');
+      } else if (e.key === '2') {
+        useDrawingStore.getState().setTool('pen');
+      } else if (e.key === '3') {
+        useDrawingStore.getState().setTool('polyline');
+      } else if (e.key === '4') {
+        useDrawingStore.getState().setTool('shape_line');
+      } else if (e.key === '5') {
+        useDrawingStore.getState().setTool('shape_triangle');
+      } else if (e.key === '6') {
+        useDrawingStore.getState().setTool('shape_rect');
+      } else if (e.key === '7') {
+        useDrawingStore.getState().setTool('shape_circle');
+      } else if (e.key === '8') {
+        useDrawingStore.getState().setTool('shape_plane');
       } else if (e.key === 'Escape') {
         if (polylinePointsRef.current.length > 0) {
           polylinePointsRef.current = [];
@@ -1212,14 +1237,29 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       return;
     }
 
-    // Freehand Drawing Recording
+    // Freehand Drawing Recording (uses getCoalescedEvents for silky 120Hz+ hardware ink)
     if (activeDragModeRef.current === 'draw') {
-      currentPointsRef.current.push({
-        x: pos.x,
-        y: pos.y,
-        pressure: e.pressure || 0.5,
-        time: Date.now(),
-      });
+      const nativeEvt = e.nativeEvent as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] };
+      const coalesced = typeof nativeEvt.getCoalescedEvents === 'function' ? nativeEvt.getCoalescedEvents() : null;
+      if (coalesced && coalesced.length > 0) {
+        const now = Date.now();
+        for (const ce of coalesced) {
+          const wp = screenToWorld(ce.clientX, ce.clientY);
+          currentPointsRef.current.push({
+            x: wp.x,
+            y: wp.y,
+            pressure: ce.pressure || e.pressure || 0.5,
+            time: now,
+          });
+        }
+      } else {
+        currentPointsRef.current.push({
+          x: pos.x,
+          y: pos.y,
+          pressure: e.pressure || 0.5,
+          time: Date.now(),
+        });
+      }
       return;
     }
 

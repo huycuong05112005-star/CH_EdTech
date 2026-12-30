@@ -4,8 +4,8 @@
 // formula solving, step-by-step educational explanations, and textbook lookup.
 // ==============================================================================
 
-import React, { useState, useMemo } from 'react';
-import { Polyhedron, MathExpression, Point3D, Plane3D, CrossSectionSolver } from '@ch-edtech/geometry-core';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Polyhedron, Point3D, Plane3D, CrossSectionSolver } from '@ch-edtech/geometry-core';
 import {
   Calculator,
   BookOpen,
@@ -13,14 +13,17 @@ import {
   X,
   Minimize2,
   Maximize2,
-  Equal,
   Copy,
   Check,
   ChevronRight,
   Layers,
   ArrowRight,
   Scissors,
+  ZoomIn,
+  ZoomOut,
+  Move,
 } from 'lucide-react';
+import { CasioEmulatorPanel } from './CasioEmulatorPanel';
 
 export interface MathCalculatorPanelProps {
   isOpen: boolean;
@@ -47,13 +50,33 @@ export const MathCalculatorPanel: React.FC<MathCalculatorPanelProps> = ({
   simsonRatios = [0.5, 0.5, 0.5],
   sliceHeightRatio = 0.5,
 }) => {
-  const [activeTab, setActiveTab] = useState<'calculator' | 'formulas' | 'cheatsheet' | 'slicing'>('formulas');
+  const [activeTab, setActiveTab] = useState<'calculator' | 'formulas' | 'cheatsheet' | 'slicing'>(
+    activePolyhedron ? 'formulas' : 'calculator'
+  );
   const [isMinimized, setIsMinimized] = useState(false);
-  const [calcInput, setCalcInput] = useState<string>('');
-  const [calcResult, setCalcResult] = useState<string>('');
-  const [isDegree, setIsDegree] = useState<boolean>(true);
-  const [history, setHistory] = useState<{ expr: string; result: string }[]>([]);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [panelZoom, setPanelZoom] = useState(1.0);
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const dragStartRef = useRef<{ mx: number; my: number; ox: number; oy: number } | null>(null);
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      if (!dragStartRef.current) return;
+      setDragOffset({
+        x: dragStartRef.current.ox + (e.clientX - dragStartRef.current.mx),
+        y: dragStartRef.current.oy + (e.clientY - dragStartRef.current.my),
+      });
+    };
+    const onUp = () => {
+      dragStartRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
 
   // Live calculations from the active 3D polyhedron
   const calculations = useMemo(() => {
@@ -91,38 +114,6 @@ export const MathCalculatorPanel: React.FC<MathCalculatorPanelProps> = ({
 
   if (!isOpen) return null;
 
-  // Handle calculator evaluation
-  const handleEvaluate = () => {
-    if (!calcInput.trim()) return;
-    try {
-      let expressionStr = calcInput;
-
-      // Handle trigonometric degrees if enabled
-      if (isDegree) {
-        expressionStr = expressionStr.replace(
-          /\b(sin|cos|tan)\s*\(([^)]+)\)/gi,
-          (_, func, angle) => `${func}((${angle}) * pi / 180)`
-        );
-      }
-
-      const expr = new MathExpression(expressionStr);
-      const val = expr.evaluate({});
-      if (isNaN(val) || !isFinite(val)) {
-        setCalcResult('Lỗi cú pháp');
-      } else {
-        const rounded = Math.round(val * 1000000) / 1000000;
-        setCalcResult(String(rounded));
-        setHistory((prev) => [{ expr: calcInput, result: String(rounded) }, ...prev.slice(0, 9)]);
-      }
-    } catch (e) {
-      setCalcResult('Lỗi tính toán');
-    }
-  };
-
-  const insertToken = (token: string) => {
-    setCalcInput((prev) => prev + token);
-  };
-
   const copyToClipboard = (text: string, idx: number) => {
     navigator.clipboard.writeText(text);
     setCopiedIndex(idx);
@@ -131,20 +122,38 @@ export const MathCalculatorPanel: React.FC<MathCalculatorPanelProps> = ({
 
   return (
     <div
-      className={`fixed z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl transition-all duration-200 overflow-hidden ${
+      style={{
+        transform: `translate(${dragOffset.x}px, ${dragOffset.y}px) scale(${isMinimized ? 1 : panelZoom})`,
+        transformOrigin: 'bottom right',
+      }}
+      onWheel={(e) => {
+        if (e.ctrlKey || activeTab === 'calculator') {
+          if (e.target instanceof HTMLElement && e.target.closest('.overflow-y-auto') && !e.ctrlKey) return;
+          setPanelZoom((z) => Math.max(0.75, Math.min(1.3, Math.round((z + (e.deltaY < 0 ? 0.05 : -0.05)) * 100) / 100)));
+        }
+      }}
+      className={`fixed z-50 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden ${
         isMinimized
           ? 'bottom-4 right-4 w-72 h-12'
-          : 'bottom-4 right-4 sm:right-6 w-[94vw] sm:w-[460px] max-h-[85vh] flex flex-col'
+          : 'bottom-4 right-4 sm:right-6 w-[94vw] sm:w-[430px] max-h-[85vh] flex flex-col'
       }`}
     >
-      {/* Header Bar */}
-      <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 select-none">
+      {/* Draggable Header Bar (Drag anywhere on screen like QNote!) */}
+      <div
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest('button')) return;
+          dragStartRef.current = { mx: e.clientX, my: e.clientY, ox: dragOffset.x, oy: dragOffset.y };
+        }}
+        className="px-3 py-2 bg-slate-50 dark:bg-slate-950/90 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0 select-none cursor-grab active:cursor-grabbing"
+        title="Kéo để di chuyển vị trí máy tính"
+      >
         <div className="flex items-center space-x-2">
+          <Move className="w-3.5 h-3.5 text-slate-400" />
           <div className="w-6 h-6 rounded-lg bg-primary-600 flex items-center justify-center text-white shadow-sm">
             <Calculator className="w-3.5 h-3.5" />
           </div>
           <span className="font-bold text-xs text-slate-800 dark:text-slate-100">
-            Máy Tính & Công Thức Thông Minh
+            Casio fx-580VN & Công Thức
           </span>
           {activePolyhedron && (
             <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-primary-50 dark:bg-primary-950/40 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800">
@@ -154,6 +163,31 @@ export const MathCalculatorPanel: React.FC<MathCalculatorPanelProps> = ({
         </div>
 
         <div className="flex items-center space-x-1 text-slate-400">
+          {!isMinimized && (
+            <>
+              <button
+                onClick={() => setPanelZoom((z) => Math.max(0.75, Math.round((z - 0.08) * 100) / 100))}
+                className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
+                title="Thu nhỏ máy tính"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setPanelZoom(1.0)}
+                className="text-[10px] font-mono font-bold px-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                title="Đặt lại kích thước 100%"
+              >
+                {Math.round(panelZoom * 100)}%
+              </button>
+              <button
+                onClick={() => setPanelZoom((z) => Math.min(1.3, Math.round((z + 0.08) * 100) / 100))}
+                className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
+                title="Phóng to máy tính"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
           <button
             onClick={() => setIsMinimized((prev) => !prev)}
             className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 transition-colors"
@@ -174,34 +208,34 @@ export const MathCalculatorPanel: React.FC<MathCalculatorPanelProps> = ({
       {!isMinimized && (
         <>
           {/* Subheader Navigation Tabs */}
-          <div className="px-3 pt-2 bg-slate-100/60 dark:bg-slate-950/40 border-b border-slate-200 dark:border-slate-800 flex space-x-1 shrink-0">
+          <div className="px-2 pt-2 bg-slate-100/60 dark:bg-slate-950/40 border-b border-slate-200 dark:border-slate-800 flex space-x-1 shrink-0 overflow-x-auto">
+            <button
+              onClick={() => setActiveTab('calculator')}
+              className={`px-2.5 py-1.5 rounded-t-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors border-t border-x whitespace-nowrap ${
+                activeTab === 'calculator'
+                  ? 'bg-slate-800 border-slate-700 text-sky-300 shadow-xs'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>Casio 580VN</span>
+            </button>
+
             <button
               onClick={() => setActiveTab('formulas')}
-              className={`px-3 py-1.5 rounded-t-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors border-t border-x ${
+              className={`px-2.5 py-1.5 rounded-t-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors border-t border-x whitespace-nowrap ${
                 activeTab === 'formulas'
                   ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-primary-600 dark:text-primary-400 shadow-xs'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              <span>Công Thức Hình Học</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('calculator')}
-              className={`px-3 py-1.5 rounded-t-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors border-t border-x ${
-                activeTab === 'calculator'
-                  ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-primary-600 dark:text-primary-400 shadow-xs'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-              }`}
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>Máy Tính Khoa Học</span>
+              <span>Công Thức</span>
             </button>
 
             <button
               onClick={() => setActiveTab('cheatsheet')}
-              className={`px-3 py-1.5 rounded-t-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors border-t border-x ${
+              className={`px-2.5 py-1.5 rounded-t-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors border-t border-x whitespace-nowrap ${
                 activeTab === 'cheatsheet'
                   ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-primary-600 dark:text-primary-400 shadow-xs'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -213,14 +247,14 @@ export const MathCalculatorPanel: React.FC<MathCalculatorPanelProps> = ({
 
             <button
               onClick={() => setActiveTab('slicing')}
-              className={`px-3 py-1.5 rounded-t-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors border-t border-x ${
+              className={`px-2.5 py-1.5 rounded-t-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors border-t border-x whitespace-nowrap ${
                 activeTab === 'slicing'
                   ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-amber-600 dark:text-amber-400 shadow-xs'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
               }`}
             >
               <Scissors className="w-3.5 h-3.5 text-amber-500" />
-              <span>Thiết Diện & Tỉ Số</span>
+              <span>Thiết Diện</span>
               {crossSectionVertices && crossSectionVertices.length >= 3 && (
                 <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
               )}
@@ -322,249 +356,8 @@ export const MathCalculatorPanel: React.FC<MathCalculatorPanelProps> = ({
             </div>
           )}
 
-          {/* Tab 2: Scientific Calculator */}
-          {activeTab === 'calculator' && (
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
-              {/* Screen Display */}
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-right font-mono space-y-1">
-                <div className="flex justify-between items-center text-[10px] text-slate-400 pb-1 border-b border-slate-800">
-                  <button
-                    onClick={() => setIsDegree((prev) => !prev)}
-                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-primary-400 font-semibold transition-colors"
-                  >
-                    {isDegree ? 'DEG (Độ)' : 'RAD (Radian)'}
-                  </button>
-                  <span className="text-slate-500">Chuẩn CAS Engine</span>
-                </div>
-                <input
-                  type="text"
-                  value={calcInput}
-                  onChange={(e) => setCalcInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleEvaluate()}
-                  placeholder="Nhập biểu thức... (vd: sqrt(4^2 + 3^2))"
-                  className="w-full bg-transparent text-right text-slate-200 outline-none text-sm placeholder:text-slate-600"
-                />
-                <div className="text-lg font-bold text-emerald-400 min-h-[24px]">
-                  {calcResult ? `= ${calcResult}` : ''}
-                </div>
-              </div>
-
-              {/* Scientific Keypad */}
-              <div className="grid grid-cols-5 gap-1.5 text-xs font-mono">
-                {/* Row 1 */}
-                <button
-                  onClick={() => insertToken('sin(')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  sin
-                </button>
-                <button
-                  onClick={() => insertToken('cos(')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  cos
-                </button>
-                <button
-                  onClick={() => insertToken('tan(')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  tan
-                </button>
-                <button
-                  onClick={() => insertToken('pi')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  π
-                </button>
-                <button
-                  onClick={() => {
-                    setCalcInput('');
-                    setCalcResult('');
-                  }}
-                  className="p-2 bg-rose-100 dark:bg-rose-950/60 hover:bg-rose-200 dark:hover:bg-rose-900 text-rose-600 dark:text-rose-400 rounded-lg font-bold transition-colors"
-                >
-                  AC
-                </button>
-
-                {/* Row 2 */}
-                <button
-                  onClick={() => insertToken('sqrt(')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  √x
-                </button>
-                <button
-                  onClick={() => insertToken('^2')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  x²
-                </button>
-                <button
-                  onClick={() => insertToken('^')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  xʸ
-                </button>
-                <button
-                  onClick={() => insertToken('(')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  (
-                </button>
-                <button
-                  onClick={() => insertToken(')')}
-                  className="p-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg text-slate-700 dark:text-slate-200 font-medium transition-colors"
-                >
-                  )
-                </button>
-
-                {/* Row 3 */}
-                <button
-                  onClick={() => insertToken('7')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  7
-                </button>
-                <button
-                  onClick={() => insertToken('8')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  8
-                </button>
-                <button
-                  onClick={() => insertToken('9')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  9
-                </button>
-                <button
-                  onClick={() => insertToken(' / ')}
-                  className="p-2.5 bg-slate-100 dark:bg-slate-800 text-primary-600 dark:text-primary-400 rounded-lg font-bold"
-                >
-                  ÷
-                </button>
-                <button
-                  onClick={() => setCalcInput((prev) => prev.slice(0, -1))}
-                  className="p-2.5 bg-slate-100 dark:bg-slate-800 text-slate-500 rounded-lg font-bold"
-                >
-                  ⌫
-                </button>
-
-                {/* Row 4 */}
-                <button
-                  onClick={() => insertToken('4')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  4
-                </button>
-                <button
-                  onClick={() => insertToken('5')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  5
-                </button>
-                <button
-                  onClick={() => insertToken('6')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  6
-                </button>
-                <button
-                  onClick={() => insertToken(' * ')}
-                  className="p-2.5 bg-slate-100 dark:bg-slate-800 text-primary-600 dark:text-primary-400 rounded-lg font-bold"
-                >
-                  ×
-                </button>
-                <button
-                  onClick={() => insertToken('e')}
-                  className="p-2.5 bg-slate-100 dark:bg-slate-800 rounded-lg font-medium"
-                >
-                  e
-                </button>
-
-                {/* Row 5 */}
-                <button
-                  onClick={() => insertToken('1')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  1
-                </button>
-                <button
-                  onClick={() => insertToken('2')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  2
-                </button>
-                <button
-                  onClick={() => insertToken('3')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  3
-                </button>
-                <button
-                  onClick={() => insertToken(' - ')}
-                  className="p-2.5 bg-slate-100 dark:bg-slate-800 text-primary-600 dark:text-primary-400 rounded-lg font-bold"
-                >
-                  −
-                </button>
-                <button
-                  onClick={() => insertToken('abs(')}
-                  className="p-2.5 bg-slate-100 dark:bg-slate-800 rounded-lg font-medium"
-                >
-                  |x|
-                </button>
-
-                {/* Row 6 */}
-                <button
-                  onClick={() => insertToken('0')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  0
-                </button>
-                <button
-                  onClick={() => insertToken('.')}
-                  className="p-2.5 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg font-bold border border-slate-200 dark:border-slate-800"
-                >
-                  .
-                </button>
-                <button
-                  onClick={() => insertToken(' + ')}
-                  className="p-2.5 bg-slate-100 dark:bg-slate-800 text-primary-600 dark:text-primary-400 rounded-lg font-bold"
-                >
-                  +
-                </button>
-                <button
-                  onClick={handleEvaluate}
-                  className="col-span-2 p-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center justify-center space-x-1 shadow-md shadow-emerald-900/30 transition-colors"
-                >
-                  <Equal className="w-4 h-4" />
-                  <span>TÍNH KẾT QUẢ</span>
-                </button>
-              </div>
-
-              {/* History Stack */}
-              {history.length > 0 && (
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    Lịch sử tính gần đây:
-                  </span>
-                  <div className="max-h-24 overflow-y-auto space-y-1">
-                    {history.map((h, i) => (
-                      <div
-                        key={i}
-                        onClick={() => setCalcInput(h.result)}
-                        className="flex justify-between items-center px-2 py-1 bg-slate-50 dark:bg-slate-950/50 rounded border border-slate-200 dark:border-slate-800 text-[11px] font-mono cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
-                        title="Bấm để dùng kết quả này"
-                      >
-                        <span className="text-slate-500 truncate max-w-[200px]">{h.expr}</span>
-                        <span className="font-bold text-primary-600 dark:text-primary-400">= {h.result}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          {/* Tab 2: Authentic Casio fx-580VN X Emulator */}
+          {activeTab === 'calculator' && <CasioEmulatorPanel />}
 
           {/* Tab 3: Textbook SGK Formula Cheat Sheet */}
           {activeTab === 'cheatsheet' && (

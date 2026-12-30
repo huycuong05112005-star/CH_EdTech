@@ -196,6 +196,8 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
   // Interactive CAD Elements
   const previewLineMeshRef = useRef<THREE.Line | null>(null);
   const hoverMarkerMeshRef = useRef<THREE.Mesh | null>(null);
+  const needsRenderRef = useRef<boolean>(true);
+  const autoRotateRef = useRef<boolean>(Boolean(autoRotate));
 
   // Point meshes map for fast raycasting & lookups
   const pointMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
@@ -395,15 +397,20 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
     previewLineGroupRef.current.add(hoverMarker);
     hoverMarkerMeshRef.current = hoverMarker;
 
-    // Render loop
+    // Demand-driven 60/120fps render loop (Zero GPU/ShadowMap burn when idle!)
+    const markNeedsRender = () => { needsRenderRef.current = true; };
+    controls.addEventListener('change', markNeedsRender);
+    controls.addEventListener('start', markNeedsRender);
+
     let animationFrameId: number;
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
-
-      // Direct GPU transform update for 2D labels - zero lag, zero CSS transition drift!
-      updateDomLabels();
+      const changed = controls.update();
+      if (changed || autoRotateRef.current || needsRenderRef.current) {
+        needsRenderRef.current = false;
+        renderer.render(scene, camera);
+        updateDomLabels();
+      }
     };
     animate();
 
@@ -416,6 +423,7 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       cameraRef.current.aspect = w / h;
       cameraRef.current.updateProjectionMatrix();
       rendererRef.current.setSize(w, h);
+      needsRenderRef.current = true;
       updateDomLabels();
     };
     window.addEventListener('resize', handleResize);
@@ -428,6 +436,7 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
         setSegmentStartPointId(null);
         if (previewLineMeshRef.current) previewLineMeshRef.current.visible = false;
         if (hoverMarkerMeshRef.current) hoverMarkerMeshRef.current.visible = false;
+        needsRenderRef.current = true;
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -437,6 +446,8 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       resizeObserver.disconnect();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', handleKeyDown);
+      controls.removeEventListener('change', markNeedsRender);
+      controls.removeEventListener('start', markNeedsRender);
       renderer.dispose();
       controls.dispose();
     };
@@ -444,9 +455,11 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
 
   // Sync Auto-Rotate 360 state dynamically
   useEffect(() => {
+    autoRotateRef.current = Boolean(autoRotate);
     if (controlsRef.current) {
       controlsRef.current.autoRotate = Boolean(autoRotate);
       controlsRef.current.autoRotateSpeed = 2.4;
+      needsRenderRef.current = true;
     }
   }, [autoRotate]);
 
@@ -483,6 +496,7 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
         break;
     }
     controls.update();
+    needsRenderRef.current = true;
   }, [cameraPreset]);
 
   // Update Grid and Axes Helpers
@@ -500,6 +514,7 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
       const axes = new THREE.AxesHelper(3.5);
       group.add(axes);
     }
+    needsRenderRef.current = true;
   }, [showGrid, showAxes]);
 
   // Re-build 3D Meshes whenever document, activeStepId, unfoldFactor, explodeFactor, or polyhedron changes
@@ -855,6 +870,7 @@ export const GeometryCanvas3D: React.FC<GeometryCanvas3DProps> = ({
         }
       }
     }
+    needsRenderRef.current = true;
   }, [
     document,
     visibleElementIds,

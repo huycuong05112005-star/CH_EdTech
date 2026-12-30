@@ -4,7 +4,7 @@
 // Freeform Drawing mode. Supports auto-rotate 360°, camera presets & full zoom.
 // ==============================================================================
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Maximize2, Minimize2, RotateCw, X, ExternalLink } from 'lucide-react';
 import { useDrawingStore } from '../../store/drawingStore';
 import { extractSketchGeometry, buildCustomSolidFromVertices } from '../../core/modeling3d/TrueSketchTo3D';
@@ -21,12 +21,21 @@ export const LiveSplit3DPreview: React.FC<LiveSplit3DPreviewProps> = ({
   onClose,
 }) => {
   const objects = useDrawingStore((s) => s.document.objects);
+  const [debouncedObjects, setDebouncedObjects] = useState(objects);
   const [autoRotate, setAutoRotate] = useState(false);
   const [isExpandedInline, setIsExpandedInline] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('isometric');
 
+  // Debounce 3D topology rebuilds slightly so rapid multi-stroke sketching stays 120fps fluid
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedObjects(objects);
+    }, 110);
+    return () => window.clearTimeout(timer);
+  }, [objects]);
+
   const { solid, geometryDoc, objectCount } = useMemo(() => {
-    const allObjs = Object.values(objects);
+    const allObjs = Object.values(debouncedObjects);
     const geom = extractSketchGeometry(allObjs);
     const builtSolid = buildCustomSolidFromVertices(geom, undefined, 4.5);
     return {
@@ -34,7 +43,7 @@ export const LiveSplit3DPreview: React.FC<LiveSplit3DPreviewProps> = ({
       geometryDoc: polyhedronToGeometryDocument(builtSolid),
       objectCount: allObjs.length,
     };
-  }, [objects]);
+  }, [debouncedObjects]);
 
   const camButtons: { id: CameraPreset; label: string }[] = [
     { id: 'isometric', label: '3D' },
