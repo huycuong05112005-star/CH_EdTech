@@ -16,7 +16,6 @@ export const LessonRecorderControl: React.FC<LessonRecorderControlProps> = ({
 }) => {
   const {
     status,
-    activeMode,
     seconds,
     includeMic,
     errorTip,
@@ -42,23 +41,20 @@ export const LessonRecorderControl: React.FC<LessonRecorderControlProps> = ({
             status === 'recording' ? 'bg-rose-500 animate-pulse' : 'bg-amber-400'
           }`}
         />
-        <span className="text-[10px] uppercase tracking-wider text-rose-300 hidden xl:inline">
-          {activeMode === 'screen' ? 'Full' : 'Web'}
-        </span>
-        <span className="font-mono tabular-nums">{formatDuration(seconds)}</span>
+        <span className="font-mono tabular-nums text-[11px]">{formatDuration(seconds)}</span>
         <button
           onClick={togglePause}
-          className="p-1 rounded hover:bg-rose-900/80 text-rose-200"
+          className="p-0.5 rounded hover:bg-rose-900/80 text-rose-200"
           title={status === 'recording' ? 'Tạm dừng quay' : 'Tiếp tục quay'}
         >
           {status === 'recording' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
         </button>
         <button
           onClick={() => stopRecording(lessonTitle)}
-          className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold flex items-center gap-1 text-[11px]"
+          className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold flex items-center gap-1 text-[11px] whitespace-nowrap"
           title="Dừng quay & Tải video (.webm) về máy"
         >
-          <Square className="w-3 h-3 fill-current" />
+          <Square className="w-2.5 h-2.5 fill-current" />
           <span>Lưu Video</span>
         </button>
       </div>
