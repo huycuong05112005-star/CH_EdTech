@@ -57,6 +57,7 @@ interface DrawingState {
   autoShape: boolean;
   isLive3DSplit: boolean;
   strokePattern: 'solid' | 'dashed' | 'dashdot';
+  penPreset: 'ballpoint' | 'fountain' | 'chalk' | 'highlighter';
 
   // 3D Extrusion Output
   activeExtrudedPolyhedron: Polyhedron | null;
@@ -68,6 +69,7 @@ interface DrawingState {
   // Actions
   setTool: (tool: DrawingToolType) => void;
   setStroke: (updates: Partial<StrokeStyle>) => void;
+  setPenPreset: (preset: 'ballpoint' | 'fountain' | 'chalk' | 'highlighter') => void;
   setFill: (updates: Partial<FillStyle>) => void;
   setAutoShape: (enabled: boolean) => void;
   setLive3DSplit: (enabled: boolean) => void;
@@ -77,6 +79,7 @@ interface DrawingState {
   setSnapToGrid: (enabled: boolean) => void;
   setSnapToGeometry: (enabled: boolean) => void;
   setCanvasBackground: (bg: 'technical' | 'dotted' | 'plain' | 'dark') => void;
+  setBoardColor: (hex?: string) => void;
   setPolygonSides: (sides: number) => void;
   setTitle: (title: string) => void;
   loadTemplate: (templateName: 'triangle_inscribed' | 'pyramid_net' | 'bezier_curve') => void;
@@ -116,6 +119,7 @@ interface DrawingState {
 
   // Multi-Board Management & Auto-Save
   addBoard: () => void;
+  addCustomBoard: (name: string, doc: DrawingDocument) => void;
   switchBoard: (boardId: string) => void;
   deleteBoard: (boardId: string) => void;
   renameBoard: (boardId: string, name: string) => void;
@@ -273,6 +277,7 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
   autoShape: true,
   isLive3DSplit: true,
   strokePattern: 'solid',
+  penPreset: 'ballpoint',
   activeExtrudedPolyhedron: null,
 
   undoStack: [],
@@ -280,6 +285,15 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
 
   setTool: (tool) => set({ activeTool: tool }),
   setStroke: (updates) => set((state) => ({ stroke: { ...state.stroke, ...updates } })),
+  setPenPreset: (penPreset) =>
+    set((state) => ({
+      penPreset,
+      stroke: {
+        ...state.stroke,
+        penPreset,
+        opacity: penPreset === 'highlighter' ? 0.35 : 1.0,
+      },
+    })),
   setFill: (updates) => set((state) => ({ fill: { ...state.fill, ...updates } })),
   setAutoShape: (enabled) => set({ autoShape: enabled }),
   setLive3DSplit: (enabled) => set({ isLive3DSplit: enabled }),
@@ -303,11 +317,25 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
   setSnapToGrid: (enabled) => set({ snapToGrid: enabled }),
   setSnapToGeometry: (enabled) => set({ snapToGeometry: enabled }),
   setCanvasBackground: (canvasBackground) => set({ canvasBackground }),
+  setBoardColor: (hex) =>
+    set((state) => {
+      const nextDoc = { ...state.document, boardColor: hex };
+      const nextBoards = state.boards.map((b) =>
+        b.id === state.activeBoardId ? { ...b, document: nextDoc } : b
+      );
+      schedulePersistBoards(nextBoards, state.activeBoardId);
+      return { document: nextDoc, boards: nextBoards };
+    }),
   setPolygonSides: (polygonSides) => set({ polygonSides }),
   setTitle: (title) =>
-    set((state) => ({
-      document: { ...state.document, title },
-    })),
+    set((state) => {
+      const nextDoc = { ...state.document, title };
+      const nextBoards = state.boards.map((b) =>
+        b.id === state.activeBoardId ? { ...b, name: title || b.name, document: nextDoc } : b
+      );
+      schedulePersistBoards(nextBoards, state.activeBoardId);
+      return { document: nextDoc, boards: nextBoards };
+    }),
 
   loadTemplate: (templateName) => {
     get().commitHistory();
@@ -1087,6 +1115,28 @@ export const useDrawingStore = create<DrawingState>((set, get) => ({
       boards: nextBoards,
       activeBoardId: newBoardId,
       document: newDoc,
+      undoStack: [],
+      redoStack: [],
+      activeRecognition: null,
+      recognizedStrokeId: null,
+      isAutoSaved: true,
+    });
+  },
+
+  addCustomBoard: (name: string, doc: DrawingDocument) => {
+    const current = get();
+    const newBoardId = `board_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const newBoard: BoardTab = {
+      id: newBoardId,
+      name,
+      document: doc,
+    };
+    const nextBoards = [...current.boards, newBoard];
+    schedulePersistBoards(nextBoards, newBoardId);
+    set({
+      boards: nextBoards,
+      activeBoardId: newBoardId,
+      document: doc,
       undoStack: [],
       redoStack: [],
       activeRecognition: null,

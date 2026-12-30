@@ -17,7 +17,12 @@ import {
   Sparkles,
   ChevronRight,
   Layers,
+  Highlighter,
+  SlidersHorizontal,
+  X,
+  Wand2,
 } from 'lucide-react';
+import { PenPreset } from '../../core/whiteboard/notebookEngine';
 
 interface ProfessionalToolRailProps {
   onToggleAi?: () => void;
@@ -32,9 +37,20 @@ export const ProfessionalToolRail: React.FC<ProfessionalToolRailProps> = ({
     activeTool,
     setTool,
     setPolygonSides,
+    stroke,
+    setStroke,
+    penPreset,
+    setPenPreset,
+    strokePattern,
+    setStrokePattern,
+    autoShape,
+    setAutoShape,
   } = useDrawingStore();
 
   const [isPolygonFlyoutOpen, setIsPolygonFlyoutOpen] = useState(false);
+  const [showPenPopover, setShowPenPopover] = useState(false);
+
+  const penColors = ['#38bdf8', '#2563eb', '#ffffff', '#0f172a', '#10b981', '#fbbf24', '#f43f5e', '#a855f7'];
 
   const handleSelectPolygon = (sides: number) => {
     setPolygonSides(sides);
@@ -72,15 +88,37 @@ export const ProfessionalToolRail: React.FC<ProfessionalToolRailProps> = ({
 
       {/* 2. Freehand Pen Tool (P) */}
       <button
-        onClick={() => setTool('pen')}
+        onClick={() => {
+          if (activeTool === 'pen') setShowPenPopover((v) => !v);
+          else {
+            if (penPreset === 'highlighter') setPenPreset('ballpoint');
+            setTool('pen');
+          }
+        }}
         className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all ${
           activeTool === 'pen'
             ? 'bg-primary-600 text-white shadow-sm'
             : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
         }`}
-        title="Bút vẽ tự do làm mượt Catmull-Rom (P)"
+        title="Bút vẽ tự do linh hoạt (P) - Nhấp lại để đổi đầu bút"
       >
         <PenTool className="w-4 h-4" />
+      </button>
+
+      {/* 2b. Highlighter Pen */}
+      <button
+        onClick={() => {
+          setPenPreset('highlighter');
+          setTool('highlighter');
+        }}
+        className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all ${
+          activeTool === 'highlighter'
+            ? 'bg-amber-500 text-white shadow-sm'
+            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+        }`}
+        title="Bút dạ quang đánh dấu"
+      >
+        <Highlighter className="w-4 h-4" />
       </button>
 
       {/* 3. ERASER TOOL (E) */}
@@ -218,7 +256,143 @@ export const ProfessionalToolRail: React.FC<ProfessionalToolRailProps> = ({
 
       <div className="w-6 h-px bg-slate-200 dark:bg-slate-800 my-1" />
 
-      {/* 8. AI DRAWING ASSISTANT TOGGLE */}
+      {/* 8. Flexible Pen Customizer Trigger */}
+      <div className="relative">
+        <button
+          onClick={() => setShowPenPopover((v) => !v)}
+          className={`w-9 h-9 rounded-lg flex flex-col items-center justify-center gap-0.5 border transition-all ${
+            showPenPopover
+              ? 'bg-slate-100 dark:bg-slate-800 border-primary-500 text-primary-600 dark:text-white'
+              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+          title="Tuỳ chỉnh đầu bút, cỡ nét, độ mờ, màu & nét đứt"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span
+            className="w-4 h-1.5 rounded-full border border-slate-400/50"
+            style={{ backgroundColor: stroke.color }}
+          />
+        </button>
+
+        {showPenPopover && (
+          <div className="absolute left-12 bottom-0 z-50 w-64 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-2xl shadow-2xl p-3 space-y-3 text-xs text-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <span className="font-bold text-white">Bút Vẽ & Dựng Hình Linh Hoạt</span>
+              <button onClick={() => setShowPenPopover(false)} className="text-slate-400 hover:text-white">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div>
+              <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Kiểu đầu bút</div>
+              <div className="grid grid-cols-2 gap-1">
+                {[
+                  { id: 'ballpoint' as PenPreset, label: 'Bút bi đều' },
+                  { id: 'fountain' as PenPreset, label: 'Bút mực thanh đậm' },
+                  { id: 'chalk' as PenPreset, label: 'Phấn bảng' },
+                  { id: 'highlighter' as PenPreset, label: 'Dạ quang' },
+                ].map((nib) => (
+                  <button
+                    key={nib.id}
+                    onClick={() => {
+                      setPenPreset(nib.id);
+                      setTool(nib.id === 'highlighter' ? 'highlighter' : 'pen');
+                    }}
+                    className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                      penPreset === nib.id
+                        ? 'bg-sky-600 text-white border-sky-500'
+                        : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    }`}
+                  >
+                    {nib.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-400">Cỡ nét</span>
+                <span className="font-mono font-bold text-sky-400">{stroke.width} px</span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={18}
+                step={0.5}
+                value={stroke.width}
+                onChange={(e) => setStroke({ width: parseFloat(e.target.value) })}
+                className="w-full accent-sky-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-400">Độ đậm mực</span>
+                <span className="font-mono font-bold text-sky-400">{Math.round((stroke.opacity ?? 1) * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.3}
+                max={1}
+                step={0.05}
+                value={stroke.opacity ?? 1}
+                onChange={(e) => setStroke({ opacity: parseFloat(e.target.value) })}
+                className="w-full accent-sky-500"
+              />
+            </div>
+
+            <div>
+              <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Màu nét & Bảng màu tự chọn</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {penColors.map((hex) => (
+                  <button
+                    key={hex}
+                    onClick={() => setStroke({ color: hex })}
+                    className={`w-5 h-5 rounded-full border-2 ${
+                      stroke.color === hex ? 'border-sky-400 scale-110' : 'border-slate-600'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  value={stroke.color}
+                  onChange={(e) => setStroke({ color: e.target.value })}
+                  className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
+                  title="Chọn bất kỳ màu nào"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800">
+              <button
+                onClick={() => setStrokePattern(strokePattern === 'dashed' ? 'solid' : 'dashed')}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border ${
+                  strokePattern === 'dashed'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/70'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {strokePattern === 'dashed' ? '- - Nét đứt' : '— Nét liền'}
+              </button>
+              <button
+                onClick={() => setAutoShape(!autoShape)}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border flex items-center justify-center gap-1 ${
+                  autoShape
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/70'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                <Wand2 className="w-3 h-3" />
+                <span>Nắn nét</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 9. AI DRAWING ASSISTANT TOGGLE */}
       <button
         onClick={onToggleAi}
         className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all ${

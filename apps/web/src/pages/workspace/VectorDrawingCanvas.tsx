@@ -12,6 +12,7 @@ import {
   FreehandStrokeObject,
   BezierPathObject,
   ShapeObject,
+  ImageOverlayObject,
 } from '../../core/drawing/types';
 import {
   smoothStrokePoints,
@@ -29,9 +30,14 @@ import {
   ZoomOut,
   Maximize2,
   RotateCw,
+  Upload,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { Smart3DReconstructionModal } from '../../components/workspace/Smart3DReconstructionModal';
 import { extractShapesFromImageFile } from '../../core/modeling3d/ImageSketchExtractor';
+import { renderFlexibleInkStroke, isDarkHexColor, PenPreset } from '../../core/whiteboard/notebookEngine';
+import { importImageFile, importPdfToPages } from '../../core/whiteboard/mediaDocumentIO';
 
 interface VectorDrawingCanvasProps {
   onOpen3D?: () => void;
@@ -54,6 +60,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     gridSize,
     canvasBackground,
     polygonSides,
+    penPreset,
     commitHistory,
     activeRecognition,
     recognizedStrokeId,
@@ -88,10 +95,23 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
   const spacePressedRef = useRef(false);
   const isDirtyRef = useRef(true);
   const coordHudRef = useRef<HTMLDivElement>(null);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [isSmart3DModalOpen, setIsSmart3DModalOpen] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const markDirty = useCallback(() => {
     isDirtyRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      (window as any).__CH_VECTOR_CANVAS__ = canvasRef.current;
+    }
+    return () => {
+      if (typeof window !== 'undefined' && (window as any).__CH_VECTOR_CANVAS__ === canvasRef.current) {
+        (window as any).__CH_VECTOR_CANVAS__ = null;
+      }
+    };
   }, []);
 
   // Convert Screen (CSS pixels) to World (Canvas) Coordinates
@@ -226,8 +246,10 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // 1. Draw Canvas Background
-    const bgEffective = canvasBackground === 'dark' || (canvasBackground !== 'plain' && isDark) ? '#020617' : '#ffffff';
+    // 1. Draw Canvas Background (supports customizable boardColor & grid contrast)
+    const defaultBg = canvasBackground === 'dark' || (canvasBackground !== 'plain' && isDark) ? '#020617' : '#ffffff';
+    const bgEffective = document.boardColor || defaultBg;
+    const effectiveDark = isDarkHexColor(bgEffective);
     ctx.fillStyle = bgEffective;
     ctx.fillRect(0, 0, width, height);
 
@@ -252,7 +274,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       tile.height = tileSize;
       const tctx = tile.getContext('2d');
       if (tctx) {
-        tctx.fillStyle = isDark ? 'rgba(100, 116, 139, 0.5)' : 'rgba(148, 163, 184, 0.6)';
+        tctx.fillStyle = effectiveDark ? 'rgba(255, 255, 255, 0.25)' : 'rgba(148, 163, 184, 0.6)';
         tctx.beginPath();
         tctx.arc(tileSize / 2, tileSize / 2, Math.max(0.8, 1.1 / zoom), 0, Math.PI * 2);
         tctx.fill();
@@ -274,7 +296,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       ctx.lineWidth = 1 / zoom;
 
       // Minor Grid Lines
-      ctx.strokeStyle = isDark ? 'rgba(30, 41, 59, 0.4)' : 'rgba(241, 245, 249, 0.9)';
+      ctx.strokeStyle = effectiveDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(241, 245, 249, 0.9)';
       ctx.beginPath();
       const startX = Math.floor(visibleLeft / minorGrid) * minorGrid;
       const endX = Math.ceil(visibleRight / minorGrid) * minorGrid;
@@ -291,7 +313,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       ctx.stroke();
 
       // Major Grid Lines
-      ctx.strokeStyle = isDark ? 'rgba(51, 65, 85, 0.5)' : 'rgba(226, 232, 240, 0.8)';
+      ctx.strokeStyle = effectiveDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(226, 232, 240, 0.8)';
       ctx.beginPath();
       const startMajorX = Math.floor(visibleLeft / majorGrid) * majorGrid;
       const endMajorX = Math.ceil(visibleRight / majorGrid) * majorGrid;
@@ -310,7 +332,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
 
     // World Origin Axes (Oxy)
     ctx.lineWidth = 1.5 / zoom;
-    ctx.strokeStyle = isDark ? 'rgba(100, 116, 139, 0.6)' : 'rgba(148, 163, 184, 0.7)';
+    ctx.strokeStyle = effectiveDark ? 'rgba(226, 232, 240, 0.35)' : 'rgba(148, 163, 184, 0.7)';
     ctx.beginPath();
     ctx.moveTo(0, visibleTop);
     ctx.lineTo(0, visibleBottom);
@@ -333,15 +355,38 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       ctx.globalAlpha = objStroke.opacity ?? 1;
       ctx.setLineDash(objStroke.dashArray || []);
 
-      if (obj.type === 'freehand_stroke') {
+      if (obj.type === 'image_overlay') {
+        let img = imageCacheRef.current.get(obj.imageDataUrl);
+        if (!img) {
+          img = new Image();
+          img.src = obj.imageDataUrl;
+          imageCacheRef.current.set(obj.imageDataUrl, img);
+          if (!img.complete) img.onload = () => markDirty();
+        }
+        if (img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, obj.transform.x, obj.transform.y, obj.width, obj.height);
+        } else {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.15)';
+          ctx.fillRect(obj.transform.x, obj.transform.y, obj.width, obj.height);
+        }
+      } else if (obj.type === 'freehand_stroke') {
         const pts = obj.smoothedPoints || obj.rawPoints;
-        if (pts.length > 1) {
-          ctx.beginPath();
-          ctx.moveTo(pts[0].x, pts[0].y);
-          for (let i = 1; i < pts.length; i++) {
-            ctx.lineTo(pts[i].x, pts[i].y);
-          }
-          ctx.stroke();
+        if (pts.length > 0) {
+          const preset: PenPreset =
+            obj.tool === 'highlighter' ? 'highlighter' : objStroke.penPreset || 'ballpoint';
+          const mappedPts = pts.map((pt) => ({
+            x: pt.x,
+            y: pt.y,
+            p: (pt as PathPoint).pressure ? Math.max(0.45, Math.min(1.45, ((pt as PathPoint).pressure || 0.5) * 1.6)) : undefined,
+          }));
+          renderFlexibleInkStroke(
+            ctx,
+            mappedPts,
+            objStroke.width,
+            preset,
+            objStroke.color,
+            Boolean(objStroke.dashArray && objStroke.dashArray.length > 0)
+          );
         }
       } else if (obj.type === 'bezier_path') {
         if (obj.nodes.length > 0) {
@@ -437,7 +482,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
               // 2. Draw prominent vertex label (A, B, C...)
               const lbl = labels[idx] || `P${idx + 1}`;
               ctx.font = `bold ${Math.max(12, 13 / zoom)}px "Geist", "Inter", sans-serif`;
-              ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+              ctx.fillStyle = effectiveDark ? '#f8fafc' : '#0f172a';
               const angle = Math.atan2(v.y - cy, v.x - cx);
               const textDist = 18 / zoom;
               ctx.textAlign = 'center';
@@ -452,7 +497,7 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
         ctx.globalAlpha = 1;
         const fSize = obj.fontSize || 15;
         ctx.font = `${obj.fontWeight || 'bold'} ${fSize}px ${obj.fontFamily || 'Inter, sans-serif'}`;
-        ctx.fillStyle = isDark && (obj.fillColor === '#0f172a' || !obj.fillColor) ? '#f8fafc' : (obj.fillColor || '#0f172a');
+        ctx.fillStyle = effectiveDark && (obj.fillColor === '#0f172a' || !obj.fillColor) ? '#f8fafc' : (obj.fillColor || '#0f172a');
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         ctx.fillText(obj.text, obj.transform.x, obj.transform.y);
@@ -465,20 +510,21 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     // 5. Render Active Freehand Drawing Preview
     if (activeDragModeRef.current === 'draw' && currentPointsRef.current.length > 1) {
       ctx.save();
-      ctx.strokeStyle = stroke.color;
-      ctx.lineWidth = stroke.width;
-      ctx.lineCap = stroke.lineCap;
-      ctx.lineJoin = stroke.lineJoin;
       ctx.globalAlpha = stroke.opacity;
-      ctx.setLineDash(stroke.dashArray || []);
-
-      ctx.beginPath();
-      const pts = currentPointsRef.current;
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) {
-        ctx.lineTo(pts[i].x, pts[i].y);
-      }
-      ctx.stroke();
+      const previewPreset: PenPreset = activeTool === 'highlighter' ? 'highlighter' : penPreset;
+      const mappedPts = currentPointsRef.current.map((pt) => ({
+        x: pt.x,
+        y: pt.y,
+        p: pt.pressure ? Math.max(0.45, Math.min(1.45, pt.pressure * 1.6)) : undefined,
+      }));
+      renderFlexibleInkStroke(
+        ctx,
+        mappedPts,
+        stroke.width,
+        previewPreset,
+        stroke.color,
+        Boolean(stroke.dashArray && stroke.dashArray.length > 0)
+      );
       ctx.restore();
     }
 
@@ -774,12 +820,15 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     zoom,
     gridSize,
     canvasBackground,
+    document.boardColor,
     polygonSides,
+    penPreset,
     document.objects,
     document.selectedIds,
     document.activeNodeId,
     activeTool,
     stroke,
+    markDirty,
   ]);
 
   // Mark canvas dirty whenever React dependencies change
@@ -1100,12 +1149,12 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       return;
     }
 
-    // 2b. Eraser Tool (Click to erase)
+    // 2b. Eraser Tool (Click to erase - preserves locked PDF/image backgrounds)
     if (activeTool === 'eraser') {
       activeDragModeRef.current = 'erase';
       const tolerance = 24 / zoom;
       for (const o of Object.values(document.objects)) {
-        if (hitTestObject(pos, o, tolerance)) {
+        if (!o.locked && hitTestObject(pos, o, tolerance)) {
           removeObject(o.id);
           break;
         }
@@ -1225,11 +1274,11 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       return;
     }
 
-    // Continuous Erasing on Drag
+    // Continuous Erasing on Drag (preserves locked PDF/image backgrounds)
     if (activeDragModeRef.current === 'erase') {
       const tolerance = 24 / zoom;
       for (const o of Object.values(document.objects)) {
-        if (hitTestObject(pos, o, tolerance)) {
+        if (!o.locked && hitTestObject(pos, o, tolerance)) {
           removeObject(o.id);
           break;
         }
@@ -1328,6 +1377,16 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
               },
             });
           }
+        } else if (obj.type === 'image_overlay' || obj.type === 'text') {
+          const nextTransform = {
+            ...obj.transform,
+            x: obj.transform.x + dx,
+            y: obj.transform.y + dy,
+          };
+          updateObject(id, {
+            transform: nextTransform,
+            boundingBox: computeBoundingBox({ ...obj, transform: nextTransform }),
+          });
         }
       });
       startPointerRef.current = pos;
@@ -1576,8 +1635,94 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     });
   };
 
+  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length === 0) return;
+
+    const state = useDrawingStore.getState();
+    const cw = canvasRef.current?.clientWidth || 1200;
+    const ch = canvasRef.current?.clientHeight || 760;
+
+    for (const file of files) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+        try {
+          const pdfPages = await importPdfToPages(file, cw, ch);
+          pdfPages.forEach((p, idx) => {
+            const bgElem = p.elements[0];
+            if (!bgElem || !bgElem.imageDataUrl) return;
+            const imgObj: ImageOverlayObject = {
+              id: `pdf_ov_${Date.now()}_${idx}`,
+              name: p.title,
+              layerId: 'layer_1',
+              visible: true,
+              locked: true,
+              zIndex: 0,
+              type: 'image_overlay',
+              stroke: { color: '#0f172a', width: 1, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+              transform: { x: bgElem.points[0]?.x || 40, y: bgElem.points[0]?.y || 40, scaleX: 1, scaleY: 1, rotation: 0 },
+              imageDataUrl: bgElem.imageDataUrl,
+              width: bgElem.imageWidth || 800,
+              height: bgElem.imageHeight || 600,
+            };
+            state.addCustomBoard(p.title, {
+              id: `doc_pdf_${Date.now()}_${idx}`,
+              title: p.title,
+              version: '2.0',
+              layers: [{ id: 'layer_1', name: 'Nền PDF', visible: true, locked: false, opacity: 1, objectIds: [imgObj.id] }],
+              objects: { [imgObj.id]: imgObj },
+              activeLayerId: 'layer_1',
+              selectedIds: [],
+              workplane: 'XY',
+              boardColor: '#ffffff',
+            });
+          });
+          markDirty();
+        } catch (err) {
+          console.warn('Drop PDF failed:', err);
+        }
+      } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(lower)) {
+        try {
+          const { dataUrl, width, height } = await importImageFile(file, cw, ch);
+          const worldCenter = screenToWorld(e.clientX, e.clientY);
+          const imgObj: ImageOverlayObject = {
+            id: `img_ov_${Date.now()}`,
+            name: file.name,
+            layerId: state.document.activeLayerId,
+            visible: true,
+            locked: false,
+            zIndex: 0,
+            type: 'image_overlay',
+            stroke: { color: '#0284c7', width: 1, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+            transform: { x: Math.round(worldCenter.x - width / 2), y: Math.round(worldCenter.y - height / 2), scaleX: 1, scaleY: 1, rotation: 0 },
+            imageDataUrl: dataUrl,
+            width,
+            height,
+          };
+          state.addObject(imgObj);
+          state.selectObject(imgObj.id);
+          markDirty();
+        } catch (err) {
+          console.warn('Drop image failed:', err);
+        }
+      }
+    }
+  };
+
+  const selectedSingleObj = document.selectedIds[0] ? document.objects[document.selectedIds[0]] : null;
+
   return (
-    <div className="relative w-full h-full select-none overflow-hidden bg-slate-50 dark:bg-slate-950">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={handleDropFiles}
+      className="relative w-full h-full select-none overflow-hidden bg-slate-50 dark:bg-slate-950"
+    >
       <canvas
         ref={canvasRef}
         onPointerDown={handlePointerDown}
@@ -1706,6 +1851,37 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Drag & Drop File Overlay */}
+      {isDraggingFile && (
+        <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-sky-400 bg-sky-950/60 backdrop-blur-xs flex flex-col items-center justify-center text-sky-100">
+          <Upload className="w-10 h-10 text-sky-400 mb-2 animate-bounce" />
+          <div className="text-sm font-bold">Thả Ảnh hoặc File PDF vào đây để vẽ / dựng hình đè lên</div>
+        </div>
+      )}
+
+      {/* Quick Lock/Unlock Pill for Selected Image/PDF Background */}
+      {selectedSingleObj && selectedSingleObj.type === 'image_overlay' && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-sky-500/60 shadow-xl text-xs text-slate-100">
+          <span className="text-slate-300 font-medium truncate max-w-[160px]">{selectedSingleObj.name}</span>
+          <button
+            onClick={() => updateObject(selectedSingleObj.id, { locked: !selectedSingleObj.locked })}
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold flex items-center gap-1"
+          >
+            {selectedSingleObj.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+            <span>{selectedSingleObj.locked ? 'Mở khóa kéo' : 'Khóa làm nền'}</span>
+          </button>
+          <button
+            onClick={() => {
+              removeObject(selectedSingleObj.id);
+              clearSelection();
+            }}
+            className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold"
+          >
+            Xóa
+          </button>
         </div>
       )}
 

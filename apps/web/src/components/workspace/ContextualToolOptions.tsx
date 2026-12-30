@@ -7,25 +7,33 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useDrawingStore } from '../../store/drawingStore';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import {
-  PenTool,
-  Square,
   Trash2,
   Copy,
-  Maximize2,
   RotateCcw,
   RotateCw,
   Box,
-  Eraser,
-  Triangle,
-  Shapes,
   Sparkles,
   ChevronDown,
   Plus,
-  Circle,
   Split,
   ImagePlus,
+  FolderOpen,
+  Save,
+  FileText,
+  Image as ImageIcon,
+  Upload,
+  Download,
+  Pencil,
+  Palette,
+  Layers,
+  X,
 } from 'lucide-react';
+import { jsPDF } from 'jspdf';
 import { extractShapesFromImageFile } from '../../core/modeling3d/ImageSketchExtractor';
+import { importImageFile, importPdfToPages } from '../../core/whiteboard/mediaDocumentIO';
+import { BOARD_COLOR_PRESETS } from '../../core/whiteboard/notebookEngine';
+import { ImageOverlayObject } from '../../core/drawing/types';
+import { LessonRecorderControl } from './LessonRecorderControl';
 import {
   createCoordinateAxesOxyStamp,
   createRightTriangleStamp,
@@ -56,19 +64,12 @@ import {
 
 export const ContextualToolOptions: React.FC = () => {
   const {
-    activeTool,
-    stroke,
-    canvasBackground,
-    strokePattern,
-    autoShape,
     isLive3DSplit,
-    setAutoShape,
     setLive3DSplit,
-    setStroke,
     setCanvasBackground,
-    setStrokePattern,
-    setZoom,
-    setPan,
+    setBoardColor,
+    setTitle,
+    canvasBackground,
     document,
     removeObject,
     addObject,
@@ -83,7 +84,9 @@ export const ContextualToolOptions: React.FC = () => {
     boards,
     activeBoardId,
     addBoard,
+    addCustomBoard,
     switchBoard,
+    deleteBoard,
     addAltitudeToSelected,
     addMedianToSelected,
     addBisectorToSelected,
@@ -95,8 +98,40 @@ export const ContextualToolOptions: React.FC = () => {
 
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState(false);
   const [stampTab, setStampTab] = useState<'3d' | '2d' | 'helpers'>('3d');
+  const [showBoardsMenu, setShowBoardsMenu] = useState(false);
+  const [showOpenMenu, setShowOpenMenu] = useState(false);
+  const [showSaveMenu, setShowSaveMenu] = useState(false);
+  const [showBgMenu, setShowBgMenu] = useState(false);
+  const [ioNotice, setIoNotice] = useState('');
+
   const dropdownRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const universalFileInputRef = useRef<HTMLInputElement>(null);
+  const emptyOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const vectorCanvasProxyRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Sync live reference to VectorDrawingCanvas element for video recording
+  useEffect(() => {
+    const syncRef = () => {
+      vectorCanvasProxyRef.current = (window as any).__CH_VECTOR_CANVAS__ || null;
+    };
+    syncRef();
+    const id = window.setInterval(syncRef, 800);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const notify = (msg: string) => {
+    setIoNotice(msg);
+    window.setTimeout(() => setIoNotice((p) => (p === msg ? '' : p)), 3400);
+  };
+
+  const closeAllMenus = () => {
+    setIsStampsMenuOpen(false);
+    setShowBoardsMenu(false);
+    setShowOpenMenu(false);
+    setShowSaveMenu(false);
+    setShowBgMenu(false);
+  };
 
   const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -108,10 +143,143 @@ export const ContextualToolOptions: React.FC = () => {
         shapes.forEach((s) => addObject(s));
         setLive3DSplit(true);
         extrudeSelected(4.5);
+        notify(`Đã tách ${shapes.length} nét hình học sang 3D.`);
       }
     } catch (err) {
       console.warn('Could not extract geometry from image:', err);
     }
+  };
+
+  const handleUniversalFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const canvasEl = (window as any).__CH_VECTOR_CANVAS__ as HTMLCanvasElement | undefined;
+    const cw = canvasEl?.clientWidth || 1200;
+    const ch = canvasEl?.clientHeight || 760;
+
+    try {
+      for (const file of files) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.chdraw') || lower.endsWith('.json') || file.type === 'application/json') {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const importedDoc = parsed.document || (parsed.objects && parsed.layers ? parsed : null);
+          if (parsed.boards && Array.isArray(parsed.boards)) {
+            parsed.boards.forEach((b: any) => {
+              if (b?.document?.objects) addCustomBoard(b.name || b.document.title || 'Bản vẽ', b.document);
+            });
+            notify(`Đã mở ${parsed.boards.length} bảng từ "${file.name}".`);
+          } else if (importedDoc) {
+            addCustomBoard(importedDoc.title || file.name.replace(/\.(chdraw|json)$/i, ''), importedDoc);
+            notify(`Đã mở bản vẽ "${importedDoc.title || file.name}".`);
+          } else {
+            throw new Error('File không đúng định dạng .chdraw');
+          }
+        } else if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+          notify(`Đang xử lý PDF "${file.name}"...`);
+          const pdfPages = await importPdfToPages(file, cw, ch);
+          pdfPages.forEach((p, idx) => {
+            const bgElem = p.elements[0];
+            if (!bgElem?.imageDataUrl) return;
+            const imgObj: ImageOverlayObject = {
+              id: `pdf_ov_${Date.now()}_${idx}`,
+              name: p.title,
+              layerId: 'layer_1',
+              visible: true,
+              locked: true,
+              zIndex: 0,
+              type: 'image_overlay',
+              stroke: { color: '#0f172a', width: 1, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+              transform: { x: bgElem.points[0]?.x || 40, y: bgElem.points[0]?.y || 40, scaleX: 1, scaleY: 1, rotation: 0 },
+              imageDataUrl: bgElem.imageDataUrl,
+              width: bgElem.imageWidth || 800,
+              height: bgElem.imageHeight || 600,
+            };
+            addCustomBoard(p.title, {
+              id: `doc_pdf_${Date.now()}_${idx}`,
+              title: p.title,
+              version: '2.0',
+              layers: [{ id: 'layer_1', name: 'Nền PDF', visible: true, locked: false, opacity: 1, objectIds: [imgObj.id] }],
+              objects: { [imgObj.id]: imgObj },
+              activeLayerId: 'layer_1',
+              selectedIds: [],
+              workplane: 'XY',
+              boardColor: '#ffffff',
+            });
+          });
+          notify(`Đã đẩy ${pdfPages.length} trang PDF lên bảng vẽ.`);
+        } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(lower)) {
+          const { dataUrl, width, height } = await importImageFile(file, cw, ch);
+          const wx = Math.round((-pan.x + cw / 2) / zoom - width / 2);
+          const wy = Math.round((-pan.y + ch / 2) / zoom - height / 2);
+          const imgObj: ImageOverlayObject = {
+            id: `img_ov_${Date.now()}`,
+            name: file.name,
+            layerId: document.activeLayerId,
+            visible: true,
+            locked: false,
+            zIndex: 0,
+            type: 'image_overlay',
+            stroke: { color: '#0284c7', width: 1, opacity: 1, lineCap: 'round', lineJoin: 'round' },
+            transform: { x: wx, y: wy, scaleX: 1, scaleY: 1, rotation: 0 },
+            imageDataUrl: dataUrl,
+            width,
+            height,
+          };
+          addObject(imgObj);
+          notify(`Đã chèn ảnh "${file.name}" lên bảng.`);
+        }
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi khi mở file.');
+    }
+  };
+
+  const handleSaveChDraw = () => {
+    closeAllMenus();
+    const payload = {
+      format: 'ch-edtech-vector-drawing',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      boards: boards.map((b) => (b.id === activeBoardId ? { ...b, document } : b)),
+      activeBoardId,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const safeName = (document.title || 'ban_ve_toan_hoc').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_').slice(0, 50);
+    const a = window.document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}.chdraw`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(`Đã lưu file "${safeName}.chdraw" về máy.`);
+  };
+
+  const handleExportCanvasPng = () => {
+    closeAllMenus();
+    const canvasEl = (window as any).__CH_VECTOR_CANVAS__ as HTMLCanvasElement | undefined;
+    if (!canvasEl) return;
+    const url = canvasEl.toDataURL('image/png');
+    const a = window.document.createElement('a');
+    a.href = url;
+    a.download = `${(document.title || 'ban_ve').replace(/\s+/g, '_')}.png`;
+    a.click();
+    notify('Đã tải ảnh PNG bảng hiện tại.');
+  };
+
+  const handleExportCanvasPdf = () => {
+    closeAllMenus();
+    const canvasEl = (window as any).__CH_VECTOR_CANVAS__ as HTMLCanvasElement | undefined;
+    if (!canvasEl) return;
+    const w = canvasEl.clientWidth || 1280;
+    const h = canvasEl.clientHeight || 720;
+    const pdf = new jsPDF({ orientation: w >= h ? 'landscape' : 'portrait', unit: 'px', format: [w, h], hotfixes: ['px_scaling'] });
+    pdf.addImage(canvasEl.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, w, h);
+    const safeName = (document.title || 'ban_ve_toan_hoc').replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_').slice(0, 50);
+    pdf.save(`${safeName}.pdf`);
+    notify(`Đã xuất PDF "${safeName}.pdf".`);
   };
 
   // Close dropdown on outside click
@@ -129,16 +297,6 @@ export const ContextualToolOptions: React.FC = () => {
 
   const selectedId = document.selectedIds[0];
   const selectedObj = selectedId ? document.objects[selectedId] : null;
-
-  const colorPresets = [
-    { color: '#0284c7', name: 'Xanh lam SGK' },
-    { color: '#2563eb', name: 'Xanh hoàng gia' },
-    { color: '#10b981', name: 'Xanh lục (Đường phụ)' },
-    { color: '#f59e0b', name: 'Vàng hổ phách' },
-    { color: '#ef4444', name: 'Đỏ san hô' },
-    { color: '#8b5cf6', name: 'Tím thạch anh' },
-    { color: '#0f172a', name: 'Đen kỹ thuật' },
-  ];
 
   const handleDuplicate = () => {
     if (!selectedObj) return;
@@ -175,115 +333,267 @@ export const ContextualToolOptions: React.FC = () => {
   };
 
   return (
-    <div className="h-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between text-xs select-none relative z-30 transition-colors shadow-xs">
-      {/* 1. Left: Tool Status, Color, Thickness, Line Style */}
-      <div className="flex items-center space-x-2.5 py-0.5">
-        {/* Active Tool Indicator */}
-        <div className="flex items-center space-x-1.5 font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 shrink-0 text-[11px]">
-          {activeTool === 'eraser' ? (
-            <Eraser className="w-3.5 h-3.5 text-rose-500" />
-          ) : activeTool === 'shape_triangle' ? (
-            <Triangle className="w-3.5 h-3.5 text-primary-500" />
-          ) : activeTool === 'shape_rect' ? (
-            <Square className="w-3.5 h-3.5 text-primary-500" />
-          ) : activeTool === 'shape_circle' ? (
-            <Circle className="w-3.5 h-3.5 text-primary-500" />
-          ) : activeTool === 'shape_polygon' ? (
-            <Shapes className="w-3.5 h-3.5 text-primary-500" />
-          ) : activeTool === 'shape_plane' ? (
-            <Box className="w-3.5 h-3.5 text-sky-500" />
-          ) : (
-            <PenTool className="w-3.5 h-3.5 text-primary-500" />
-          )}
-          <span>
-            {activeTool === 'eraser'
-              ? 'Tẩy nét'
-              : activeTool === 'shape_line'
-              ? 'Đoạn thẳng'
-              : activeTool === 'shape_circle'
-              ? 'Đường tròn'
-              : activeTool === 'shape_plane'
-              ? 'Mặt phẳng (P)'
-              : activeTool === 'shape_triangle'
-              ? 'Tam giác'
-              : activeTool === 'shape_rect'
-              ? 'Hình chữ nhật'
-              : activeTool === 'shape_polygon'
-              ? 'Đa giác'
-              : activeTool === 'bezier_pen'
-              ? 'Bút Bézier'
-              : 'Bút vẽ kỹ thuật'}
-          </span>
-        </div>
+    <div className="h-10 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-2.5 flex items-center justify-between gap-2 text-xs text-slate-200 select-none relative z-30">
+      <input
+        ref={universalFileInputRef}
+        type="file"
+        multiple
+        onChange={handleUniversalFileSelect}
+        className="hidden"
+      />
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleImageFileUpload}
+        className="hidden"
+      />
 
-        {/* Color Palette */}
-        <div className="flex items-center space-x-1 shrink-0">
-          {colorPresets.map((c) => (
-            <button
-              key={c.color}
-              onClick={() => setStroke({ color: c.color })}
-              style={{ backgroundColor: c.color }}
-              className={`w-4 h-4 rounded-full border transition-transform ${
-                stroke.color === c.color
-                  ? 'scale-125 ring-2 ring-primary-500 border-white'
-                  : 'border-slate-300 dark:border-slate-700 hover:scale-110'
-              }`}
-              title={c.name}
-            />
-          ))}
-        </div>
-
-        {/* Stroke Width Slider */}
-        <div className="flex items-center space-x-1.5 shrink-0 pl-1">
-          <span className="text-slate-400 text-[10px]">Nét:</span>
-          <input
-            type="range"
-            min={1}
-            max={12}
-            value={stroke.width}
-            onChange={(e) => setStroke({ width: parseInt(e.target.value) })}
-            className="w-14 accent-primary-600 h-1 bg-slate-200 dark:bg-slate-700 rounded-lg cursor-pointer"
-            title="Độ dày nét vẽ"
-          />
-          <span className="font-mono text-slate-500 w-3 text-[10px]">{stroke.width}</span>
-        </div>
-
-        {/* Dashed vs Solid Toggle */}
-        <button
-          onClick={() => {
-            setStrokePattern(strokePattern === 'dashed' ? 'solid' : 'dashed');
-          }}
-          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all shrink-0 ${
-            strokePattern === 'dashed'
-              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-          title="Chuyển chế độ: Nét đứt (cạnh khuất hình không gian) hoặc Nét liền"
-        >
-          {strokePattern === 'dashed' ? '- - Nét Đứt' : '— Nét Liền'}
-        </button>
-
-        <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
-
-        {/* 2. FAST GEOMETRY STAMPS DROPDOWN BUTTON */}
-        <div className="relative shrink-0" ref={dropdownRef}>
+      {/* 1. LEFT CLUSTER: Multi-Board Dropdown + Direct File Rename + Open/Upload + Save */}
+      <div className="flex items-center gap-1.5 min-w-0">
+        {/* Boards Manager Popover */}
+        <div className="relative shrink-0">
           <button
-            onClick={() => setIsStampsMenuOpen((v) => !v)}
-            className={`px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center space-x-1.5 transition-all shadow-xs ${
-              isStampsMenuOpen
-                ? 'bg-primary-600 text-white border-primary-700 shadow-sm'
-                : 'bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300 border-primary-200 dark:border-primary-800 hover:bg-primary-100'
+            onClick={() => {
+              const next = !showBoardsMenu;
+              closeAllMenus();
+              setShowBoardsMenu(next);
+            }}
+            className={`px-2 py-1 rounded-lg font-bold flex items-center gap-1 border transition-colors ${
+              showBoardsMenu
+                ? 'bg-sky-600 text-white border-sky-500'
+                : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
             }`}
-            title="Thư viện mẫu hình học 2D & khối 3D SGK thả tức thì trong 0.1 giây"
+            title="Quản lý danh sách bảng vẽ & bài giảng"
           >
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-            <span>Kho Mẫu SGK & Dựng Nhanh</span>
-            <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isStampsMenuOpen ? 'rotate-180' : ''}`} />
+            <Layers className="w-3.5 h-3.5 text-sky-400" />
+            <span>Bảng ({boards.length})</span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
           </button>
 
-          {/* Stamps Popover Menu */}
+          {showBoardsMenu && (
+            <div className="absolute left-0 top-9 z-50 w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-2 space-y-1.5">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[10px] font-bold uppercase text-slate-400">Danh sách bảng vẽ</span>
+                <button
+                  onClick={() => {
+                    addBoard();
+                    setShowBoardsMenu(false);
+                  }}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1 text-[11px]"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Bảng mới</span>
+                </button>
+              </div>
+              <div className="max-h-60 overflow-y-auto space-y-1">
+                {boards.map((b) => (
+                  <div
+                    key={b.id}
+                    onClick={() => {
+                      switchBoard(b.id);
+                      setShowBoardsMenu(false);
+                    }}
+                    className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer border ${
+                      b.id === activeBoardId
+                        ? 'bg-sky-950/70 border-sky-500/70 text-white font-semibold'
+                        : 'bg-slate-800/50 border-slate-800 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="truncate">{b.name}</span>
+                    {boards.length > 1 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteBoard(b.id);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-400"
+                        title="Xóa bảng này"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Inline Editable Board Title */}
+        <div className="hidden sm:flex items-center bg-slate-950/90 border border-slate-700/80 rounded-lg px-2 py-1 max-w-[180px] lg:max-w-[230px]">
+          <Pencil className="w-3 h-3 text-slate-400 mr-1.5 shrink-0" />
+          <input
+            type="text"
+            value={document.title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="bg-transparent text-slate-100 font-semibold text-xs outline-none w-full truncate"
+            title="Nhấn để đặt tên file bảng vẽ"
+          />
+        </div>
+
+        {/* Mở / Đẩy File (.chdraw, PDF, Ảnh, Ảnh->3D) */}
+        <div className="relative shrink-0">
+          <button
+            onClick={() => {
+              const next = !showOpenMenu;
+              closeAllMenus();
+              setShowOpenMenu(next);
+            }}
+            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 font-semibold flex items-center gap-1"
+            title="Mở file .chdraw hoặc đẩy PDF / Ảnh lên bảng vẽ"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden md:inline">Mở / Đẩy File</span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+
+          {showOpenMenu && (
+            <div className="absolute left-0 top-9 z-50 w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1">
+              <button
+                onClick={() => {
+                  closeAllMenus();
+                  if (universalFileInputRef.current) {
+                    universalFileInputRef.current.accept = '.pdf,application/pdf';
+                    universalFileInputRef.current.click();
+                  }
+                }}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+              >
+                <FileText className="w-4 h-4 text-rose-400 shrink-0" />
+                <div>
+                  <div>Đẩy PDF Lên Vẽ Dạy</div>
+                  <div className="text-[10px] text-slate-400 font-normal">Mỗi trang PDF thành 1 bảng vẽ</div>
+                </div>
+              </button>
+              <button
+                onClick={() => {
+                  closeAllMenus();
+                  if (universalFileInputRef.current) {
+                    universalFileInputRef.current.accept = 'image/*';
+                    universalFileInputRef.current.click();
+                  }
+                }}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+              >
+                <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                <div>
+                  <div>Chèn Ảnh / Đề Bài</div>
+                  <div className="text-[10px] text-slate-400 font-normal">Kéo thả hoặc dán ảnh lên để vẽ đè</div>
+                </div>
+              </button>
+              <button
+                onClick={() => {
+                  closeAllMenus();
+                  imageInputRef.current?.click();
+                }}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-amber-200 font-semibold flex items-center gap-2"
+              >
+                <ImagePlus className="w-4 h-4 text-amber-400 shrink-0" />
+                <div>
+                  <div>Ảnh → Tách Nét & Dựng 3D</div>
+                  <div className="text-[10px] text-slate-400 font-normal">AI nhận diện hình từ ảnh chụp</div>
+                </div>
+              </button>
+              <button
+                onClick={() => {
+                  closeAllMenus();
+                  if (universalFileInputRef.current) {
+                    universalFileInputRef.current.accept = '.chdraw,.json,application/json';
+                    universalFileInputRef.current.click();
+                  }
+                }}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-emerald-200 font-semibold flex items-center gap-2 border-t border-slate-800 pt-2"
+              >
+                <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div>Mở File Bản Vẽ (.chdraw)</div>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Lưu File (.chdraw, PDF, PNG) */}
+        <div className="relative shrink-0">
+          <button
+            onClick={() => {
+              const next = !showSaveMenu;
+              closeAllMenus();
+              setShowSaveMenu(next);
+            }}
+            className="px-2 py-1 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-200 border border-emerald-700/60 font-semibold flex items-center gap-1"
+            title="Lưu bản vẽ về máy (.chdraw, .pdf, .png)"
+          >
+            <Save className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden md:inline">Lưu File</span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+
+          {showSaveMenu && (
+            <div className="absolute left-0 top-9 z-50 w-56 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1">
+              <button
+                onClick={handleSaveChDraw}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+              >
+                <Save className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div>
+                  <div>Lưu Bản Vẽ (.chdraw)</div>
+                  <div className="text-[10px] text-slate-400 font-normal">Lưu toàn bộ {boards.length} bảng</div>
+                </div>
+              </button>
+              <button
+                onClick={handleExportCanvasPdf}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+              >
+                <FileText className="w-4 h-4 text-rose-400 shrink-0" />
+                <div>Xuất Trang Này Ra PDF</div>
+              </button>
+              <button
+                onClick={handleExportCanvasPng}
+                className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+              >
+                <Download className="w-4 h-4 text-sky-400 shrink-0" />
+                <div>Tải Ảnh PNG</div>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Selected Object Quick Actions */}
+        {selectedObj && (
+          <div className="hidden xl:flex items-center space-x-1 pl-1.5 border-l border-slate-800 shrink-0">
+            <button onClick={handleDuplicate} className="p-1 rounded hover:bg-slate-800 text-slate-300" title="Nhân bản (Ctrl+D)">
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button onClick={() => removeObject(selectedId!)} className="p-1 rounded hover:bg-rose-950 text-rose-400" title="Xóa đối tượng">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 2. CENTER CLUSTER: Kho Mẫu SGK, Live 360°, Sang 3D, Quay Video */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <div className="relative shrink-0" ref={dropdownRef}>
+          <button
+            onClick={() => {
+              const next = !isStampsMenuOpen;
+              closeAllMenus();
+              setIsStampsMenuOpen(next);
+            }}
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center space-x-1 transition-all ${
+              isStampsMenuOpen
+                ? 'bg-primary-600 text-white border-primary-500'
+                : 'bg-slate-800 text-slate-100 border-slate-700 hover:bg-slate-700'
+            }`}
+            title="Thư viện mẫu hình học 2D & khối 3D SGK"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden lg:inline">Mẫu SGK</span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+
           {isStampsMenuOpen && (
-            <div className="absolute left-0 top-10 z-50 w-96 max-h-[480px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-2.5 animate-in fade-in slide-in-from-top-2 text-xs flex flex-col">
+            <div className="absolute left-0 top-9 z-50 w-96 max-h-[480px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-2.5 text-xs flex flex-col">
               {/* Tabs */}
               <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-2 text-[11px] font-bold shrink-0">
                 <button
@@ -440,173 +750,150 @@ export const ContextualToolOptions: React.FC = () => {
           )}
         </div>
 
-        {/* 3. Multi-Board Tabs Inline */}
-        <div className="flex items-center space-x-1 pl-1 border-l border-slate-200 dark:border-slate-800 shrink-0">
-          {(boards || []).map((b) => (
-            <button
-              key={b.id}
-              onClick={() => switchBoard(b.id)}
-              className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all ${
-                b.id === activeBoardId
-                  ? 'bg-slate-200 dark:bg-slate-800 text-primary-600 dark:text-primary-400'
-                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              {b.name}
-            </button>
-          ))}
-          <button
-            onClick={addBoard}
-            className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            title="Thêm bảng vẽ mới (+)"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Selected Object Quick Actions */}
-        {selectedObj && (
-          <div className="flex items-center space-x-1 pl-2 border-l border-slate-200 dark:border-slate-800 shrink-0">
-            <span className="font-semibold text-slate-700 dark:text-slate-300 max-w-[100px] truncate text-[11px]">
-              {selectedObj.name}
-            </span>
-            <button
-              onClick={handleDuplicate}
-              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
-              title="Nhân bản (Ctrl+D)"
-            >
-              <Copy className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => removeObject(selectedId!)}
-              className="p-1 rounded hover:bg-rose-50 text-rose-500"
-              title="Xóa đối tượng"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* 2. Right: Undo/Redo, Canvas Style & HERO 3D CONVERT BUTTON */}
-      <div className="flex items-center space-x-2 shrink-0">
-        {/* Undo Button */}
-        <button
-          onClick={undo}
-          disabled={undoStack.length === 0}
-          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-30 disabled:pointer-events-none transition-colors"
-          title="Hoàn tác (Ctrl+Z)"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Redo Button */}
-        <button
-          onClick={redo}
-          disabled={redoStack.length === 0}
-          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-30 disabled:pointer-events-none transition-colors"
-          title="Làm lại (Ctrl+Y)"
-        >
-          <RotateCw className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Clear Canvas */}
-        <button
-          onClick={() => {
-            if (window.confirm('Xóa sạch toàn bộ nét vẽ trên bảng?')) {
-              resetDocument();
-            }
-          }}
-          className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-500 transition-colors"
-          title="Xóa sạch bảng"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-
-        <div className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
-
-        {/* Canvas Background Style */}
-        <select
-          value={canvasBackground}
-          onChange={(e) => setCanvasBackground(e.target.value as any)}
-          className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[11px] rounded-lg px-2 py-0.5 focus:outline-none"
-          title="Đổi kiểu nền bảng vẽ"
-        >
-          <option value="technical">Lưới kỹ thuật</option>
-          <option value="dotted">Lưới chấm</option>
-          <option value="plain">Trắng sạch</option>
-          <option value="dark">Bảng tối</option>
-        </select>
-
-        {/* Reset Zoom */}
-        <button
-          onClick={() => {
-            setZoom(1.0);
-            setPan({ x: 0, y: 0 });
-          }}
-          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-          title="Đặt lại khung hình 100% (Ctrl+0)"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Smart Ink Auto-Straighten Toggle */}
-        <button
-          onClick={() => setAutoShape(!autoShape)}
-          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-all whitespace-nowrap shrink-0 ${
-            autoShape
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-              : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border border-slate-200 dark:border-slate-700'
-          }`}
-          title="Tự động nắn thẳng nét vẽ tay thành đoạn thẳng, tam giác, hình tròn chuẩn"
-        >
-          <Sparkles className="w-3 h-3 shrink-0" />
-          <span className="hidden xl:inline">Nắn nét</span>
-        </button>
-
-        {/* Import Geometry Image -> Vector & 3D */}
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/*"
-          onChange={handleImageFileUpload}
-          className="hidden"
-        />
-        <button
-          onClick={() => imageInputRef.current?.click()}
-          className="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 transition-all whitespace-nowrap shrink-0"
-          title="Tải ảnh hình học (hoặc dán Ctrl+V) để tự động nhận diện nét & dựng 3D xoay 360°"
-        >
-          <ImagePlus className="w-3 h-3 shrink-0" />
-          <span className="hidden lg:inline">Ảnh → 3D</span>
-        </button>
-
         {/* Live 2D | 3D Split Preview Toggle */}
         <button
           onClick={() => setLive3DSplit(!isLive3DSplit)}
-          className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-all whitespace-nowrap shrink-0 ${
+          className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 border transition-all whitespace-nowrap shrink-0 ${
             isLive3DSplit
-              ? 'bg-sky-600 text-white shadow-sm'
-              : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100'
+              ? 'bg-sky-600 text-white border-sky-500'
+              : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
           }`}
-          title="Mở chế độ song song 2D | 3D: Xem và xoay khối 3D 360° ngay khi vẽ!"
+          title="Mở chế độ song song 2D | 3D"
         >
-          <Split className="w-3 h-3 shrink-0" />
-          <span>Xoay 360°</span>
+          <Split className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden lg:inline">Xoay 360°</span>
         </button>
 
-        <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 shrink-0" />
-
-        {/* PROMINENT HERO 3D CONVERT BUTTON */}
+        {/* HERO 3D CONVERT BUTTON */}
         <button
           onClick={handleOpen3D}
-          className="px-3 py-1 rounded-xl bg-gradient-to-r from-primary-600 via-indigo-600 to-primary-700 hover:from-primary-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md flex items-center space-x-1.5 transition-all hover:scale-105 active:scale-95 whitespace-nowrap shrink-0"
+          className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs shadow-md flex items-center space-x-1 whitespace-nowrap shrink-0"
           title="Chuyển thẳng hình bạn vẽ sang không gian 3D ngay lập tức"
         >
           <Box className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           <span>Sang 3D</span>
         </button>
+
+        {/* Video Lesson Recorder */}
+        <LessonRecorderControl
+          boardCanvasRef={vectorCanvasProxyRef}
+          overlayCanvasRef={emptyOverlayRef}
+          lessonTitle={document.title || 'ban_ve_toan_hoc'}
+        />
       </div>
+
+      {/* 3. RIGHT CLUSTER: Background & Board Color + Undo/Redo + Clear */}
+      <div className="flex items-center gap-1 shrink-0">
+        {/* Background Style & Board Color Popover */}
+        <div className="relative">
+          <button
+            onClick={() => {
+              const next = !showBgMenu;
+              closeAllMenus();
+              setShowBgMenu(next);
+            }}
+            className={`px-2 py-1 rounded-lg font-semibold flex items-center gap-1 border transition-colors ${
+              showBgMenu
+                ? 'bg-sky-600 text-white border-sky-500'
+                : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+            }`}
+            title="Đổi kiểu lưới & màu nền bảng vẽ"
+          >
+            <Palette className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden xl:inline">Màu bảng</span>
+          </button>
+
+          {showBgMenu && (
+            <div className="absolute right-0 top-9 z-50 w-64 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-3 space-y-3 text-xs">
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Kiểu lưới tọa độ</div>
+                <div className="grid grid-cols-2 gap-1">
+                  {[
+                    { id: 'technical', label: 'Lưới kỹ thuật' },
+                    { id: 'dotted', label: 'Lưới chấm' },
+                    { id: 'plain', label: 'Trơn sạch' },
+                    { id: 'dark', label: 'Nền tối' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => setCanvasBackground(opt.id as any)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
+                        canvasBackground === opt.id
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="pt-2 border-t border-slate-800">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Màu nền bảng</span>
+                  {document.boardColor && (
+                    <button onClick={() => setBoardColor(undefined)} className="text-[10px] text-sky-400 hover:underline">
+                      Mặc định
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {BOARD_COLOR_PRESETS.map((preset) => (
+                    <button
+                      key={preset.hex}
+                      onClick={() => setBoardColor(preset.hex)}
+                      style={{ backgroundColor: preset.hex }}
+                      className={`w-6 h-6 rounded-lg border-2 ${
+                        document.boardColor === preset.hex ? 'border-sky-400 scale-110' : 'border-slate-600'
+                      }`}
+                      title={preset.label}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={document.boardColor || '#020617'}
+                    onChange={(e) => setBoardColor(e.target.value)}
+                    className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
+                    title="Chọn màu bảng tùy ý"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={undo}
+          disabled={undoStack.length === 0}
+          className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-30"
+          title="Hoàn tác (Ctrl+Z)"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={redo}
+          disabled={redoStack.length === 0}
+          className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-30"
+          title="Làm lại (Ctrl+Y)"
+        >
+          <RotateCw className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={() => {
+            if (window.confirm('Xóa sạch toàn bộ nét vẽ trên bảng?')) resetDocument();
+          }}
+          className="p-1.5 rounded-lg hover:bg-rose-950/60 text-rose-400"
+          title="Xóa sạch bảng"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {ioNotice && (
+        <div className="absolute right-3 top-11 z-50 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-sky-500/60 text-sky-100 text-xs shadow-xl">
+          {ioNotice}
+        </div>
+      )}
     </div>
   );
 };

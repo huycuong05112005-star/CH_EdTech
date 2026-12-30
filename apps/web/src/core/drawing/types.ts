@@ -91,6 +91,7 @@ export interface StrokeStyle {
   dashArray?: number[];
   lineCap: 'round' | 'butt' | 'square';
   lineJoin: 'round' | 'bevel' | 'miter';
+  penPreset?: 'ballpoint' | 'fountain' | 'chalk' | 'highlighter';
 }
 
 export interface FillStyle {
@@ -184,6 +185,13 @@ export interface TextObject extends BaseDrawingObject {
   height?: number;
 }
 
+export interface ImageOverlayObject extends BaseDrawingObject {
+  type: 'image_overlay';
+  imageDataUrl: string;
+  width: number;
+  height: number;
+}
+
 export interface PrecisionGeometryObject extends BaseDrawingObject {
   type: 'precision_geometry';
   geomType:
@@ -215,7 +223,8 @@ export type AnyDrawingObject =
   | BezierPathObject
   | ShapeObject
   | PrecisionGeometryObject
-  | TextObject;
+  | TextObject
+  | ImageOverlayObject;
 
 // -----------------------------------------------------------------------------
 // Layers & Document Model
@@ -240,6 +249,7 @@ export interface DrawingDocument {
   selectedIds: string[];
   activeNodeId?: { objectId: string; nodeId: string; handle?: 'anchor' | 'in' | 'out' } | null;
   workplane: 'XY' | 'XZ' | 'YZ';
+  boardColor?: string;
 }
 
 // -----------------------------------------------------------------------------

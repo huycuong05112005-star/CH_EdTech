@@ -345,7 +345,7 @@ export async function exportLessonToPdf(
     const page = lesson.pages[i];
     await ensureImagesLoaded(page.elements, imageCache);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    drawPaperBackground(ctx, width, height, page.paperStyle);
+    drawPaperBackground(ctx, width, height, page.paperStyle, page.boardColor);
     renderElementsToContext(ctx, page.elements, imageCache);
 
     const imgData = off.toDataURL('image/jpeg', 0.92);

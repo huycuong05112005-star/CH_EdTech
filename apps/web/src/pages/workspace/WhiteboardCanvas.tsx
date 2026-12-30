@@ -56,6 +56,8 @@ import {
   PenPreset,
   InkPoint,
   NotebookState,
+  BOARD_COLOR_PRESETS,
+  isDarkHexColor,
   loadNotebookState,
   persistNotebookState,
   createBlankPage,
@@ -644,11 +646,8 @@ export const WhiteboardCanvas: React.FC = () => {
   };
 
   const setPaperStyle = (style: PaperStyle) => {
-    const prevWasDark = paperStyle === 'chalkboard';
-    const nextIsDark = style === 'chalkboard';
-    if (prevWasDark !== nextIsDark) {
-      setColor(getDefaultInkForPaper(style));
-    }
+    const newDefaultColor = getDefaultInkForPaper(style, activePage.boardColor);
+    if (!activePage.boardColor) setColor(newDefaultColor);
     setNotebook((prev) => ({
       ...prev,
       lessons: prev.lessons.map((l) =>
@@ -656,6 +655,25 @@ export const WhiteboardCanvas: React.FC = () => {
           ? {
               ...l,
               pages: l.pages.map((p) => (p.id === l.activePageId ? { ...p, paperStyle: style } : p)),
+            }
+          : l
+      ),
+    }));
+  };
+
+  const setBoardColor = (hex?: string) => {
+    if (hex) {
+      const dark = isDarkHexColor(hex);
+      if (dark && color === '#0f172a') setColor('#ffffff');
+      else if (!dark && color === '#ffffff') setColor('#0f172a');
+    }
+    setNotebook((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((l) =>
+        l.id === prev.activeLessonId
+          ? {
+              ...l,
+              pages: l.pages.map((p) => (p.id === l.activePageId ? { ...p, boardColor: hex } : p)),
             }
           : l
       ),
@@ -674,7 +692,7 @@ export const WhiteboardCanvas: React.FC = () => {
     const dpr = window.devicePixelRatio || 1;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawPaperBackground(ctx, width, height, paperStyle);
+    drawPaperBackground(ctx, width, height, paperStyle, activePage.boardColor);
     renderElementsToContext(
       ctx,
       elements,
@@ -682,7 +700,7 @@ export const WhiteboardCanvas: React.FC = () => {
       () => redrawCanvas(),
       tool === 'select' ? selectedElementId : null
     );
-  }, [elements, paperStyle, selectedElementId, tool]);
+  }, [activePage.boardColor, elements, paperStyle, selectedElementId, tool]);
 
   // Resize both committed & active overlay canvases cleanly
   useEffect(() => {
@@ -2544,6 +2562,41 @@ export const WhiteboardCanvas: React.FC = () => {
                       {opt.badge}
                     </button>
                   ))}
+                </div>
+              </div>
+              <div className="pt-2 border-t border-slate-800">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Đổi màu nền bảng</span>
+                  {activePage.boardColor && (
+                    <button
+                      onClick={() => setBoardColor(undefined)}
+                      className="text-[10px] text-sky-400 hover:underline"
+                    >
+                      Mặc định
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {BOARD_COLOR_PRESETS.map((preset) => (
+                    <button
+                      key={preset.hex}
+                      onClick={() => setBoardColor(preset.hex)}
+                      style={{ backgroundColor: preset.hex }}
+                      className={`w-6 h-6 rounded-lg border-2 transition-transform ${
+                        activePage.boardColor === preset.hex
+                          ? 'border-sky-400 scale-110 ring-2 ring-sky-500/40'
+                          : 'border-slate-600 hover:scale-105'
+                      }`}
+                      title={preset.label}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={activePage.boardColor || (paperStyle === 'chalkboard' ? '#0f172a' : '#ffffff')}
+                    onChange={(e) => setBoardColor(e.target.value)}
+                    className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
+                    title="Chọn màu bảng tùy ý"
+                  />
                 </div>
               </div>
               <div className="pt-2 border-t border-slate-800">

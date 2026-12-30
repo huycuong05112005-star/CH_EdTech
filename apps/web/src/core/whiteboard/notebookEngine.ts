@@ -42,6 +42,7 @@ export interface NotebookPage {
   id: string;
   title: string;
   paperStyle: PaperStyle;
+  boardColor?: string;
   elements: WhiteboardElement[];
 }
 
@@ -190,10 +191,47 @@ export function parseChNoteFile(rawJson: string, fallbackTitle: string): Noteboo
 
 const patternCache = new Map<string, CanvasPattern | null>();
 
-function getPaperTilePattern(ctx: CanvasRenderingContext2D, style: PaperStyle): CanvasPattern | null {
-  const cached = patternCache.get(style);
+/**
+ * Determine whether a hex color (#rrggbb) is visually dark so ink & grid lines auto-contrast.
+ */
+export function isDarkHexColor(hex?: string | null): boolean {
+  if (!hex || !hex.startsWith('#')) return false;
+  const clean = hex.slice(1);
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (full.length !== 6) return false;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 140;
+}
+
+export const BOARD_COLOR_PRESETS: { hex: string; label: string }[] = [
+  { hex: '#0f172a', label: 'Bảng đen than' },
+  { hex: '#14452f', label: 'Bảng xanh trường học' },
+  { hex: '#0b2545', label: 'Bảng xanh navy' },
+  { hex: '#ffffff', label: 'Bảng trắng tinh' },
+  { hex: '#fef9ef', label: 'Giấy kem dịu mắt' },
+];
+
+function resolveBoardBgColor(style: PaperStyle, customBgColor?: string): string {
+  if (customBgColor) return customBgColor;
+  if (style === 'chalkboard') return '#0f172a';
+  if (style === 'dot') return '#fafaf9';
+  if (style === 'lined') return '#fffdf7';
+  return '#ffffff';
+}
+
+function getPaperTilePattern(
+  ctx: CanvasRenderingContext2D,
+  style: PaperStyle,
+  customBgColor?: string
+): CanvasPattern | null {
+  const bgHex = resolveBoardBgColor(style, customBgColor);
+  const cacheKey = `${style}__${bgHex}`;
+  const cached = patternCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
+  const isDark = isDarkHexColor(bgHex);
   const tile = document.createElement('canvas');
   const tctx = tile.getContext('2d');
   if (!tctx) return null;
@@ -201,25 +239,25 @@ function getPaperTilePattern(ctx: CanvasRenderingContext2D, style: PaperStyle): 
   if (style === 'chalkboard') {
     tile.width = 36;
     tile.height = 36;
-    tctx.fillStyle = '#0f172a';
+    tctx.fillStyle = bgHex;
     tctx.fillRect(0, 0, 36, 36);
-    tctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    tctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.08)';
     tctx.fillRect(17, 17, 2, 2);
   } else if (style === 'dot') {
     tile.width = 28;
     tile.height = 28;
-    tctx.fillStyle = '#fafaf9';
+    tctx.fillStyle = bgHex;
     tctx.fillRect(0, 0, 28, 28);
-    tctx.fillStyle = '#cbd5e1';
+    tctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.22)' : '#cbd5e1';
     tctx.beginPath();
     tctx.arc(14, 14, 1.3, 0, Math.PI * 2);
     tctx.fill();
   } else if (style === 'grid' || style === 'oxy') {
     tile.width = 32;
     tile.height = 32;
-    tctx.fillStyle = '#ffffff';
+    tctx.fillStyle = bgHex;
     tctx.fillRect(0, 0, 32, 32);
-    tctx.strokeStyle = '#e2e8f0';
+    tctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.11)' : '#e2e8f0';
     tctx.lineWidth = 1;
     tctx.beginPath();
     tctx.moveTo(31.5, 0);
@@ -230,9 +268,9 @@ function getPaperTilePattern(ctx: CanvasRenderingContext2D, style: PaperStyle): 
   } else if (style === 'lined') {
     tile.width = 32;
     tile.height = 36;
-    tctx.fillStyle = '#fffdf7';
+    tctx.fillStyle = bgHex;
     tctx.fillRect(0, 0, 32, 36);
-    tctx.strokeStyle = '#cbd5e1';
+    tctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.14)' : '#cbd5e1';
     tctx.lineWidth = 1;
     tctx.beginPath();
     tctx.moveTo(0, 35.5);
@@ -243,37 +281,41 @@ function getPaperTilePattern(ctx: CanvasRenderingContext2D, style: PaperStyle): 
   }
 
   const pattern = ctx.createPattern(tile, 'repeat');
-  patternCache.set(style, pattern);
+  patternCache.set(cacheKey, pattern);
   return pattern;
 }
 
 /**
- * Draw notebook paper background in O(1) GPU pattern fill.
+ * Draw notebook paper background in O(1) GPU pattern fill with optional custom board color.
  */
 export function drawPaperBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  style: PaperStyle
+  style: PaperStyle,
+  customBgColor?: string
 ) {
+  const bgHex = resolveBoardBgColor(style, customBgColor);
+  const isDark = isDarkHexColor(bgHex);
+
   if (style === 'white') {
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = bgHex;
     ctx.fillRect(0, 0, width, height);
     return;
   }
 
-  const pat = getPaperTilePattern(ctx, style);
+  const pat = getPaperTilePattern(ctx, style, bgHex);
   if (pat) {
     ctx.fillStyle = pat;
     ctx.fillRect(0, 0, width, height);
   } else {
-    ctx.fillStyle = '#0f172a';
+    ctx.fillStyle = bgHex;
     ctx.fillRect(0, 0, width, height);
   }
 
   if (style === 'lined') {
     ctx.save();
-    ctx.strokeStyle = 'rgba(244, 63, 94, 0.35)';
+    ctx.strokeStyle = isDark ? 'rgba(251, 113, 133, 0.45)' : 'rgba(244, 63, 94, 0.35)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(76, 0);
@@ -286,7 +328,7 @@ export function drawPaperBackground(
     const cx = Math.round(width / 2);
     const cy = Math.round(height / 2);
     ctx.save();
-    ctx.strokeStyle = '#475569';
+    ctx.strokeStyle = isDark ? 'rgba(226, 232, 240, 0.6)' : '#475569';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(0, cy);
@@ -294,7 +336,7 @@ export function drawPaperBackground(
     ctx.moveTo(cx, 0);
     ctx.lineTo(cx, height);
     ctx.stroke();
-    ctx.fillStyle = '#334155';
+    ctx.fillStyle = isDark ? '#e2e8f0' : '#334155';
     ctx.font = 'bold 12px sans-serif';
     ctx.fillText('O', cx - 14, cy + 16);
     ctx.fillText('x', width - 18, cy - 8);
@@ -483,6 +525,7 @@ export function translateElement(elem: WhiteboardElement, dx: number, dy: number
   };
 }
 
-export function getDefaultInkForPaper(style: PaperStyle): string {
-  return style === 'chalkboard' ? '#ffffff' : '#0f172a';
+export function getDefaultInkForPaper(style: PaperStyle, customBgColor?: string): string {
+  const bg = resolveBoardBgColor(style, customBgColor);
+  return isDarkHexColor(bg) ? '#ffffff' : '#0f172a';
 }

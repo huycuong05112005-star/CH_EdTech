@@ -183,6 +183,16 @@ export function computeBoundingBox(obj: AnyDrawingObject): BoundingBox {
       maxX = md.center.x + md.radius;
       maxY = md.center.y + md.radius;
     }
+  } else if (obj.type === 'image_overlay') {
+    minX = obj.transform.x;
+    minY = obj.transform.y;
+    maxX = obj.transform.x + (obj.width || 300);
+    maxY = obj.transform.y + (obj.height || 200);
+  } else if (obj.type === 'text') {
+    minX = obj.transform.x;
+    minY = obj.transform.y;
+    maxX = obj.transform.x + Math.max(80, (obj.text?.length || 4) * (obj.fontSize || 15) * 0.6);
+    maxY = obj.transform.y + (obj.fontSize || 15) + 12;
   }
 
   if (minX === Infinity) {
@@ -284,6 +294,10 @@ export function hitTestObject(pt: Vector2D, obj: AnyDrawingObject, tolerance = 8
       const y2 = obj.params.y2 ?? obj.transform.y + 100;
       return pointToSegmentDistance(pt, { x: obj.transform.x, y: obj.transform.y }, { x: x2, y: y2 }) <= tolerance;
     }
+  }
+
+  if (obj.type === 'image_overlay' || obj.type === 'text') {
+    return pt.x >= box.minX && pt.x <= box.maxX && pt.y >= box.minY && pt.y <= box.maxY;
   }
 
   return true;
