@@ -31,6 +31,16 @@ import {
   Calculator,
   Wand2,
   FilePlus2,
+  MousePointer2,
+  SlidersHorizontal,
+  FolderOpen,
+  Save,
+  FileText,
+  Image as ImageIcon,
+  Upload,
+  Pencil,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { useDrawingStore } from '../../store/drawingStore';
@@ -39,18 +49,32 @@ import { recognizeSketch } from '../../core/drawing/algorithms';
 import { extractSketchGeometry, buildCustomSolidFromVertices } from '../../core/modeling3d/TrueSketchTo3D';
 import { GeometryCanvas3D } from './GeometryCanvas3D';
 import { polyhedronToGeometryDocument } from './GeometryWorkspace';
+import { LessonRecorderControl } from '../../components/workspace/LessonRecorderControl';
 import {
   WhiteboardElement,
   PaperStyle,
+  PenPreset,
+  InkPoint,
   NotebookState,
   loadNotebookState,
   persistNotebookState,
   createBlankPage,
   createDefaultLesson,
   drawPaperBackground,
-  strokeSmoothQuadraticPath,
+  renderFlexibleInkStroke,
+  drawArrowHead,
   getDefaultInkForPaper,
+  exportLessonToChNote,
+  parseChNoteFile,
+  hitTestElement,
+  translateElement,
 } from '../../core/whiteboard/notebookEngine';
+import {
+  importImageFile,
+  importPdfToPages,
+  exportLessonToPdf,
+  renderElementsToContext,
+} from '../../core/whiteboard/mediaDocumentIO';
 
 export type { WhiteboardElement };
 
@@ -249,15 +273,29 @@ const QUICK_MATH_SYMBOLS = ['⊥', '∥', '△', '∠', '⇒', '⇔', '√', 'π
 export const WhiteboardCanvas: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const { setMode, setActive3DPreset } = useWorkspaceStore();
 
-  const [tool, setTool] = useState<'pen' | 'line' | 'plane' | 'rect' | 'circle' | 'highlighter' | 'eraser' | 'text' | 'laser'>('pen');
+  const [tool, setTool] = useState<
+    'select' | 'pen' | 'highlighter' | 'line' | 'arrow' | 'plane' | 'rect' | 'circle' | 'eraser' | 'text' | 'laser'
+  >('pen');
+  const [penPreset, setPenPreset] = useState<PenPreset>('ballpoint');
   const [color, setColor] = useState<string>('#ffffff');
   const [lineWidth, setLineWidth] = useState<number>(3);
+  const [inkOpacity, setInkOpacity] = useState<number>(1);
   const [isDashed, setIsDashed] = useState<boolean>(false);
   const [autoSnap, setAutoSnap] = useState<boolean>(true);
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+
+  // Clean Popover & Menu states (only one open at a time)
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState<boolean>(false);
   const [showNotebookSidebar, setShowNotebookSidebar] = useState<boolean>(false);
+  const [showPenPopover, setShowPenPopover] = useState<boolean>(false);
+  const [showOpenMenu, setShowOpenMenu] = useState<boolean>(false);
+  const [showSaveMenu, setShowSaveMenu] = useState<boolean>(false);
+  const [showPaperPopover, setShowPaperPopover] = useState<boolean>(false);
+
   const [showInline3D, setShowInline3D] = useState<boolean>(false);
   const [autoRotateInline, setAutoRotateInline] = useState<boolean>(false);
   const [is3DModalOpen, setIs3DModalOpen] = useState<boolean>(false);
@@ -265,12 +303,23 @@ export const WhiteboardCanvas: React.FC = () => {
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null);
   const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState<string>('');
+  const [lessonSearch, setLessonSearch] = useState<string>('');
+  const [boardNotice, setBoardNotice] = useState<string>('');
+  const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
+  const [isBusyIO, setIsBusyIO] = useState<boolean>(false);
   const [detectedShape, setDetectedShape] = useState<DetectedShapeInfo>({
     presetId: 'prism',
     title: "Hình Lăng Trụ Đứng Tam Giác ABC.A'B'C'",
     confidence: 0.98,
     reason: 'Phát hiện cấu trúc lăng trụ đứng 6 đỉnh, 9 cạnh chuẩn SGK.',
   });
+
+  const notifyBoard = useCallback((msg: string) => {
+    setBoardNotice(msg);
+    window.setTimeout(() => {
+      setBoardNotice((prev) => (prev === msg ? '' : prev));
+    }, 3600);
+  }, []);
 
   // Multi-lesson, multi-page notebook state persisted debounced to localStorage
   const [notebook, setNotebook] = useState<NotebookState>(() => loadNotebookState());
@@ -311,26 +360,134 @@ export const WhiteboardCanvas: React.FC = () => {
   const [redoStack, setRedoStack] = useState<WhiteboardElement[][]>([]);
 
   const isDrawingRef = useRef(false);
-  const currentPointsRef = useRef<{ x: number; y: number }[]>([]);
+  const currentPointsRef = useRef<InkPoint[]>([]);
   const startPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragLastPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const holdTimerRef = useRef<number | null>(null);
   const laserTrailRef = useRef<{ x: number; y: number; t: number }[]>([]);
 
   const colors = [
     { hex: '#ffffff', name: 'Trắng phấn' },
     { hex: '#0f172a', name: 'Đen mực' },
+    { hex: '#2563eb', name: 'Xanh dương' },
     { hex: '#38bdf8', name: 'Xanh lam' },
-    { hex: '#2563eb', name: 'Xanh dương đậm' },
-    { hex: '#fbbf24', name: 'Vàng phấn' },
-    { hex: '#f43f5e', name: 'Đỏ san hô' },
+    { hex: '#fbbf24', name: 'Vàng nổi' },
+    { hex: '#f43f5e', name: 'Đỏ chấm bài' },
     { hex: '#10b981', name: 'Xanh ngọc' },
+    { hex: '#a855f7', name: 'Tím mực' },
   ];
 
-  // Debounced persistence (zero lag while writing!)
+  // Debounced persistence
   useEffect(() => {
-    const t = window.setTimeout(() => persistNotebookState(notebook), 200);
+    const t = window.setTimeout(() => persistNotebookState(notebook), 250);
     return () => window.clearTimeout(t);
   }, [notebook]);
+
+  // Close floating menus gracefully
+  const closeMenus = () => {
+    setShowOpenMenu(false);
+    setShowSaveMenu(false);
+    setShowPaperPopover(false);
+    setIsStampsMenuOpen(false);
+  };
+
+  // Import files: .chnote lesson file, PDF multi-page lesson, or image worksheet
+  const handleImportFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+      setIsBusyIO(true);
+
+      try {
+        for (const file of files) {
+          const lower = file.name.toLowerCase();
+          const canvasW = canvasRef.current?.clientWidth || 1200;
+          const canvasH = canvasRef.current?.clientHeight || 760;
+
+          if (lower.endsWith('.chnote') || lower.endsWith('.json') || file.type === 'application/json') {
+            const text = await file.text();
+            const importedLesson = parseChNoteFile(text, file.name.replace(/\.(chnote|json)$/i, ''));
+            setUndoStack([]);
+            setRedoStack([]);
+            setNotebook((prev) => ({
+              lessons: [...prev.lessons, importedLesson],
+              activeLessonId: importedLesson.id,
+            }));
+            notifyBoard(`Đã mở file "${importedLesson.title}" (${importedLesson.pages.length} trang).`);
+          } else if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+            notifyBoard(`Đang xử lý PDF "${file.name}"...`);
+            const pdfPages = await importPdfToPages(file, canvasW, canvasH);
+            if (pdfPages.length === 0) throw new Error('File PDF không có trang hợp lệ.');
+            const title = file.name.replace(/\.pdf$/i, '');
+            const newLesson = {
+              id: `lesson_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              title,
+              updatedAt: Date.now(),
+              pages: pdfPages,
+              activePageId: pdfPages[0].id,
+            };
+            setUndoStack([]);
+            setRedoStack([]);
+            setNotebook((prev) => ({
+              lessons: [...prev.lessons, newLesson],
+              activeLessonId: newLesson.id,
+            }));
+            setColor('#0f172a');
+            notifyBoard(`Đã đẩy ${pdfPages.length} trang PDF "${title}" lên bảng viết dạy.`);
+          } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(lower)) {
+            const { dataUrl, width, height } = await importImageFile(file, canvasW, canvasH);
+            const x = Math.max(36, Math.round((canvasW - width) / 2));
+            const y = Math.max(56, Math.round((canvasH - height) / 2));
+            const imgElem: WhiteboardElement = {
+              id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              type: 'image',
+              points: [{ x, y }],
+              color: '#0f172a',
+              lineWidth: 1,
+              isDashed: false,
+              imageDataUrl: dataUrl,
+              imageWidth: width,
+              imageHeight: height,
+              locked: false,
+            };
+            commitToHistory();
+            setElements((prev) => [...prev, imgElem]);
+            setSelectedElementId(imgElem.id);
+            notifyBoard(`Đã chèn ảnh "${file.name}" lên trang hiện tại.`);
+          } else {
+            notifyBoard(`Không hỗ trợ định dạng "${file.name}". Dùng .chnote, .pdf hoặc ảnh.`);
+          }
+        }
+      } catch (err) {
+        notifyBoard(err instanceof Error ? err.message : 'Lỗi khi mở/đẩy file.');
+      } finally {
+        setIsBusyIO(false);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
+    },
+    [notifyBoard, setElements]
+  );
+
+  // Paste image directly from clipboard (Ctrl+V) onto active board page
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const imageFiles: File[] = [];
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        handleImportFiles(imageFiles);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [handleImportFiles]);
 
   // Listen to Casio "Dán bảng" & math quick symbol drops
   useEffect(() => {
@@ -363,15 +520,25 @@ export const WhiteboardCanvas: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || (e.target as HTMLElement)?.isContentEditable) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        exportLessonToChNote(activeLesson);
+        notifyBoard(`Đã lưu bài "${activeLesson.title}.chnote" về máy.`);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo(); else handleUndo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
-      } else if (e.key === 'p' || e.key === 'P') setTool('pen');
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementId) {
+        commitToHistory();
+        setElements((prev) => prev.filter((el) => el.id !== selectedElementId));
+        setSelectedElementId(null);
+      } else if (e.key === 'v' || e.key === 'V') setTool('select');
+      else if (e.key === 'p' || e.key === 'P') setTool('pen');
       else if (e.key === 'h' || e.key === 'H') setTool('highlighter');
       else if (e.key === 'l' || e.key === 'L') setTool('line');
+      else if (e.key === 'a' || e.key === 'A') setTool('arrow');
       else if (e.key === 'm' || e.key === 'M') setTool('plane');
       else if (e.key === 'r' || e.key === 'R') setTool('rect');
       else if (e.key === 'c' || e.key === 'C') setTool('circle');
@@ -379,8 +546,8 @@ export const WhiteboardCanvas: React.FC = () => {
       else if (e.key === 'e' || e.key === 'E') setTool('eraser');
       else if (e.key === 'z' || e.key === 'Z') setTool('laser');
       else if (e.key === 'd' || e.key === 'D') setIsDashed((v) => !v);
-      else if (e.key === '[') setLineWidth((w) => Math.max(1.5, w - 1));
-      else if (e.key === ']') setLineWidth((w) => Math.min(10, w + 1));
+      else if (e.key === '[') setLineWidth((w) => Math.max(1, w - 1));
+      else if (e.key === ']') setLineWidth((w) => Math.min(18, w + 1));
       else if (e.key === 'PageDown') switchRelativePage(1);
       else if (e.key === 'PageUp') switchRelativePage(-1);
     };
@@ -392,6 +559,7 @@ export const WhiteboardCanvas: React.FC = () => {
   const switchPage = (pageId: string) => {
     setUndoStack([]);
     setRedoStack([]);
+    setSelectedElementId(null);
     setNotebook((prev) => ({
       ...prev,
       lessons: prev.lessons.map((l) => (l.id === prev.activeLessonId ? { ...l, activePageId: pageId } : l)),
@@ -416,6 +584,7 @@ export const WhiteboardCanvas: React.FC = () => {
 
     setUndoStack([]);
     setRedoStack([]);
+    setSelectedElementId(null);
     setNotebook((prev) => ({
       ...prev,
       lessons: prev.lessons.map((l) =>
@@ -438,9 +607,10 @@ export const WhiteboardCanvas: React.FC = () => {
   };
 
   const addLesson = () => {
-    const newLesson = createDefaultLesson(`Bài ${notebook.lessons.length + 1}: Bài học mới`, paperStyle);
+    const newLesson = createDefaultLesson(`Bài ${notebook.lessons.length + 1}: Bài giảng mới`, paperStyle);
     setUndoStack([]);
     setRedoStack([]);
+    setSelectedElementId(null);
     setNotebook((prev) => ({
       lessons: [...prev.lessons, newLesson],
       activeLessonId: newLesson.id,
@@ -450,6 +620,7 @@ export const WhiteboardCanvas: React.FC = () => {
   const selectLesson = (lessonId: string) => {
     setUndoStack([]);
     setRedoStack([]);
+    setSelectedElementId(null);
     setNotebook((prev) => ({ ...prev, activeLessonId: lessonId }));
   };
 
@@ -504,91 +675,14 @@ export const WhiteboardCanvas: React.FC = () => {
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawPaperBackground(ctx, width, height, paperStyle);
-
-    // Render stored elements with smooth quadratic Bézier ink
-    elements.forEach((elem) => {
-      ctx.save();
-      ctx.strokeStyle = elem.color;
-      ctx.fillStyle = elem.fillColor || elem.color || 'transparent';
-      ctx.lineWidth = elem.lineWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.setLineDash(elem.isDashed ? [8, 6] : []);
-
-      if (elem.type === 'freehand' || elem.type === 'highlighter') {
-        if (elem.type === 'highlighter') ctx.globalAlpha = 0.35;
-        strokeSmoothQuadraticPath(ctx, elem.points);
-      } else if (elem.type === 'line') {
-        if (elem.points.length >= 2) {
-          ctx.beginPath();
-          ctx.moveTo(elem.points[0].x, elem.points[0].y);
-          ctx.lineTo(elem.points[1].x, elem.points[1].y);
-          ctx.stroke();
-        }
-      } else if (elem.type === 'plane') {
-        if (elem.points.length >= 4) {
-          ctx.beginPath();
-          ctx.moveTo(elem.points[0].x, elem.points[0].y);
-          ctx.lineTo(elem.points[1].x, elem.points[1].y);
-          ctx.lineTo(elem.points[2].x, elem.points[2].y);
-          ctx.lineTo(elem.points[3].x, elem.points[3].y);
-          ctx.closePath();
-          if (elem.fillOpacity && elem.fillOpacity > 0) {
-            ctx.fillStyle = elem.color;
-            ctx.globalAlpha = elem.fillOpacity;
-            ctx.fill();
-            ctx.globalAlpha = 1.0;
-          }
-          ctx.stroke();
-
-          const bl = elem.points[3];
-          ctx.beginPath();
-          ctx.arc(bl.x, bl.y, 22, -0.9, 0);
-          ctx.stroke();
-
-          ctx.font = 'bold 15px sans-serif';
-          ctx.fillStyle = elem.color;
-          ctx.fillText(elem.label || '(P)', bl.x + 12, bl.y - 14);
-        } else if (elem.points.length === 3) {
-          ctx.beginPath();
-          ctx.moveTo(elem.points[0].x, elem.points[0].y);
-          ctx.lineTo(elem.points[1].x, elem.points[1].y);
-          ctx.lineTo(elem.points[2].x, elem.points[2].y);
-          ctx.closePath();
-          ctx.stroke();
-        }
-      } else if (elem.type === 'rect') {
-        if (elem.points.length >= 2) {
-          const p1 = elem.points[0];
-          const p2 = elem.points[1];
-          ctx.strokeRect(
-            Math.min(p1.x, p2.x),
-            Math.min(p1.y, p2.y),
-            Math.abs(p2.x - p1.x),
-            Math.abs(p2.y - p1.y)
-          );
-        }
-      } else if (elem.type === 'circle') {
-        if (elem.points.length >= 2) {
-          const center = elem.points[0];
-          const edge = elem.points[1];
-          const r = Math.hypot(edge.x - center.x, edge.y - center.y);
-          ctx.beginPath();
-          ctx.arc(center.x, center.y, r, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-      } else if (elem.type === 'text') {
-        const fSize = elem.fontSize || 17;
-        ctx.font = `600 ${fSize}px system-ui, -apple-system, sans-serif`;
-        ctx.fillStyle = elem.color;
-        const lines = (elem.text || '').split('\n');
-        lines.forEach((ln, li) => {
-          ctx.fillText(ln, elem.points[0].x, elem.points[0].y + li * (fSize + 6));
-        });
-      }
-      ctx.restore();
-    });
-  }, [elements, paperStyle]);
+    renderElementsToContext(
+      ctx,
+      elements,
+      imageCacheRef.current,
+      () => redrawCanvas(),
+      tool === 'select' ? selectedElementId : null
+    );
+  }, [elements, paperStyle, selectedElementId, tool]);
 
   // Resize both committed & active overlay canvases cleanly
   useEffect(() => {
@@ -618,7 +712,7 @@ export const WhiteboardCanvas: React.FC = () => {
     };
   }, [redrawCanvas]);
 
-  // Fading Laser Pointer Animation Loop (only runs while laser points are visible)
+  // Fading Laser Pointer + Active Stroke Overlay
   const renderOverlayFrame = useCallback(
     (curPt?: { x: number; y: number }) => {
       const overlay = overlayCanvasRef.current;
@@ -631,7 +725,6 @@ export const WhiteboardCanvas: React.FC = () => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // 1. Render fading Laser Pointer beam
       const now = Date.now();
       laserTrailRef.current = laserTrailRef.current.filter((p) => now - p.t < 900);
       if (laserTrailRef.current.length > 1) {
@@ -656,29 +749,33 @@ export const WhiteboardCanvas: React.FC = () => {
         ctx.restore();
       }
 
-      if (!isDrawingRef.current) return;
+      if (!isDrawingRef.current || tool === 'select') return;
 
-      // 2. Render active stroke or shape preview ONLY on overlay canvas (0 lag!)
       ctx.save();
+      ctx.globalAlpha = inkOpacity;
       ctx.strokeStyle = color;
-      ctx.lineWidth = tool === 'highlighter' ? lineWidth * 3.5 : lineWidth;
+      ctx.lineWidth = lineWidth;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      if (tool === 'highlighter') ctx.globalAlpha = 0.35;
       ctx.setLineDash(isDashed ? [8, 6] : []);
 
       if (tool === 'pen' || tool === 'highlighter') {
-        strokeSmoothQuadraticPath(ctx, currentPointsRef.current);
+        const activePreset = tool === 'highlighter' ? 'highlighter' : penPreset;
+        renderFlexibleInkStroke(ctx, currentPointsRef.current, lineWidth, activePreset, color, isDashed);
       } else if (curPt) {
         const sx = startPosRef.current.x;
         const sy = startPosRef.current.y;
         const x = curPt.x;
         const y = curPt.y;
-        if (tool === 'line') {
+        if (tool === 'line' || tool === 'arrow') {
           ctx.beginPath();
           ctx.moveTo(sx, sy);
           ctx.lineTo(x, y);
           ctx.stroke();
+          if (tool === 'arrow') {
+            ctx.setLineDash([]);
+            drawArrowHead(ctx, sx, sy, x, y, Math.max(10, lineWidth * 3.5));
+          }
         } else if (tool === 'plane') {
           const pw = Math.max(Math.abs(x - sx), 40);
           const ph = Math.max(Math.abs(y - sy), 30);
@@ -694,7 +791,7 @@ export const WhiteboardCanvas: React.FC = () => {
           ctx.fillStyle = color;
           ctx.globalAlpha = 0.14;
           ctx.fill();
-          ctx.globalAlpha = 1.0;
+          ctx.globalAlpha = inkOpacity;
           ctx.stroke();
         } else if (tool === 'rect') {
           ctx.strokeRect(Math.min(sx, x), Math.min(sy, y), Math.abs(x - sx), Math.abs(y - sy));
@@ -707,7 +804,7 @@ export const WhiteboardCanvas: React.FC = () => {
       }
       ctx.restore();
     },
-    [color, isDashed, lineWidth, tool]
+    [color, inkOpacity, isDashed, lineWidth, penPreset, tool]
   );
 
   useEffect(() => {
@@ -765,19 +862,32 @@ export const WhiteboardCanvas: React.FC = () => {
   };
 
   const eraseAt = (x: number, y: number) => {
-    const radius = 24;
     setElements((prev) =>
-      prev.filter((el) => !el.points.some((p) => Math.hypot(p.x - x, p.y - y) < radius))
+      prev.filter((el) => el.locked || !hitTestElement(el, x, y, 16))
     );
   };
 
-  // High-frequency Pointer interactions (supports Stylus, Touch, Mouse + Coalesced Events)
+  // High-frequency Pointer interactions (Stylus Pressure + Touch + Mouse + Coalesced Events)
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    closeMenus();
+    setShowPenPopover(false);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    if (tool === 'select') {
+      const hit = [...elements].reverse().find((el) => hitTestElement(el, x, y, 14));
+      setSelectedElementId(hit ? hit.id : null);
+      if (hit && !hit.locked) {
+        commitToHistory();
+        isDrawingRef.current = true;
+        dragLastPosRef.current = { x, y };
+        canvas.setPointerCapture?.(e.pointerId);
+      }
+      return;
+    }
 
     if (tool === 'text') {
       if (textDraft) commitTextDraft();
@@ -788,7 +898,8 @@ export const WhiteboardCanvas: React.FC = () => {
     canvas.setPointerCapture?.(e.pointerId);
     isDrawingRef.current = true;
     startPosRef.current = { x, y };
-    currentPointsRef.current = [{ x, y }];
+    const pressure = e.pointerType === 'pen' && e.pressure > 0 ? Math.max(0.4, Math.min(1.5, e.pressure * 1.6)) : undefined;
+    currentPointsRef.current = [{ x, y, p: pressure }];
 
     if (tool === 'laser') {
       laserTrailRef.current.push({ x, y, t: Date.now() });
@@ -808,6 +919,17 @@ export const WhiteboardCanvas: React.FC = () => {
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    if (tool === 'select') {
+      if (!isDrawingRef.current || !selectedElementId) return;
+      const dx = x - dragLastPosRef.current.x;
+      const dy = y - dragLastPosRef.current.y;
+      dragLastPosRef.current = { x, y };
+      setElements((prev) =>
+        prev.map((el) => (el.id === selectedElementId ? translateElement(el, dx, dy) : el))
+      );
+      return;
+    }
 
     if (tool === 'laser') {
       if (isDrawingRef.current) {
@@ -829,13 +951,14 @@ export const WhiteboardCanvas: React.FC = () => {
       const coalesced = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null;
       if (coalesced && coalesced.length > 0) {
         for (const ce of coalesced) {
-          currentPointsRef.current.push({ x: ce.clientX - rect.left, y: ce.clientY - rect.top });
+          const cp = ce.pointerType === 'pen' && ce.pressure > 0 ? Math.max(0.4, Math.min(1.5, ce.pressure * 1.6)) : undefined;
+          currentPointsRef.current.push({ x: ce.clientX - rect.left, y: ce.clientY - rect.top, p: cp });
         }
       } else {
-        currentPointsRef.current.push({ x, y });
+        const pressure = e.pointerType === 'pen' && e.pressure > 0 ? Math.max(0.4, Math.min(1.5, e.pressure * 1.6)) : undefined;
+        currentPointsRef.current.push({ x, y, p: pressure });
       }
 
-      // Reset Hold-to-Snap timer while pen is moving
       if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
       if (tool === 'pen' && autoSnap) {
         holdTimerRef.current = window.setTimeout(() => {
@@ -875,14 +998,13 @@ export const WhiteboardCanvas: React.FC = () => {
     const sx = startPosRef.current.x;
     const sy = startPosRef.current.y;
 
-    // Clear active overlay immediately
     const overlay = overlayCanvasRef.current;
     if (overlay) {
       const octx = overlay.getContext('2d');
       octx?.clearRect(0, 0, overlay.width, overlay.height);
     }
 
-    if (tool === 'eraser' || tool === 'laser' || tool === 'text') return;
+    if (tool === 'select' || tool === 'eraser' || tool === 'laser' || tool === 'text') return;
 
     commitToHistory();
 
@@ -901,6 +1023,7 @@ export const WhiteboardCanvas: React.FC = () => {
                 color,
                 lineWidth,
                 isDashed,
+                opacity: inkOpacity,
               },
             ]);
             currentPointsRef.current = [];
@@ -917,6 +1040,8 @@ export const WhiteboardCanvas: React.FC = () => {
                 color,
                 lineWidth,
                 isDashed,
+                penPreset,
+                opacity: inkOpacity,
               },
             ]);
             currentPointsRef.current = [];
@@ -937,6 +1062,7 @@ export const WhiteboardCanvas: React.FC = () => {
                 color,
                 lineWidth,
                 isDashed,
+                opacity: inkOpacity,
               },
             ]);
             currentPointsRef.current = [];
@@ -955,6 +1081,7 @@ export const WhiteboardCanvas: React.FC = () => {
                 color,
                 lineWidth,
                 isDashed,
+                opacity: inkOpacity,
               },
             ]);
             currentPointsRef.current = [];
@@ -962,69 +1089,83 @@ export const WhiteboardCanvas: React.FC = () => {
           }
         }
 
+        const effectivePreset: PenPreset = tool === 'highlighter' ? 'highlighter' : penPreset;
         const newEl: WhiteboardElement = {
           id: `elem_${Date.now()}`,
           type: tool === 'highlighter' ? 'highlighter' : 'freehand',
           points: [...pts],
           color,
-          lineWidth: tool === 'highlighter' ? lineWidth * 3.5 : lineWidth,
+          lineWidth,
           isDashed,
+          penPreset: effectivePreset,
+          opacity: inkOpacity,
         };
         setElements((prev) => [...prev, newEl]);
       }
-    } else if (tool === 'line') {
-      const newEl: WhiteboardElement = {
-        id: `elem_${Date.now()}`,
-        type: 'line',
-        points: [{ x: sx, y: sy }, { x, y }],
-        color,
-        lineWidth,
-        isDashed,
-      };
-      setElements((prev) => [...prev, newEl]);
+    } else if (tool === 'line' || tool === 'arrow') {
+      setElements((prev) => [
+        ...prev,
+        {
+          id: `elem_${Date.now()}`,
+          type: tool,
+          points: [{ x: sx, y: sy }, { x, y }],
+          color,
+          lineWidth,
+          isDashed,
+          opacity: inkOpacity,
+        },
+      ]);
     } else if (tool === 'plane') {
       const w = Math.max(Math.abs(x - sx), 60);
       const h = Math.max(Math.abs(y - sy), 40);
       const skew = h * 0.55;
       const minX = Math.min(sx, x);
       const minY = Math.min(sy, y);
-      const newEl: WhiteboardElement = {
-        id: `plane_${Date.now()}`,
-        type: 'plane',
-        points: [
-          { x: minX + skew, y: minY },
-          { x: minX + w + skew, y: minY },
-          { x: minX + w, y: minY + h },
-          { x: minX, y: minY + h },
-        ],
-        color,
-        lineWidth,
-        isDashed: false,
-        fillColor: color,
-        fillOpacity: 0.12,
-        label: '(P)',
-      };
-      setElements((prev) => [...prev, newEl]);
+      setElements((prev) => [
+        ...prev,
+        {
+          id: `plane_${Date.now()}`,
+          type: 'plane',
+          points: [
+            { x: minX + skew, y: minY },
+            { x: minX + w + skew, y: minY },
+            { x: minX + w, y: minY + h },
+            { x: minX, y: minY + h },
+          ],
+          color,
+          lineWidth,
+          isDashed: false,
+          fillColor: color,
+          fillOpacity: 0.12,
+          label: '(P)',
+        },
+      ]);
     } else if (tool === 'rect') {
-      const newEl: WhiteboardElement = {
-        id: `elem_${Date.now()}`,
-        type: 'rect',
-        points: [{ x: sx, y: sy }, { x, y }],
-        color,
-        lineWidth,
-        isDashed,
-      };
-      setElements((prev) => [...prev, newEl]);
+      setElements((prev) => [
+        ...prev,
+        {
+          id: `elem_${Date.now()}`,
+          type: 'rect',
+          points: [{ x: sx, y: sy }, { x, y }],
+          color,
+          lineWidth,
+          isDashed,
+          opacity: inkOpacity,
+        },
+      ]);
     } else if (tool === 'circle') {
-      const newEl: WhiteboardElement = {
-        id: `elem_${Date.now()}`,
-        type: 'circle',
-        points: [{ x: sx, y: sy }, { x, y }],
-        color,
-        lineWidth,
-        isDashed,
-      };
-      setElements((prev) => [...prev, newEl]);
+      setElements((prev) => [
+        ...prev,
+        {
+          id: `elem_${Date.now()}`,
+          type: 'circle',
+          points: [{ x: sx, y: sy }, { x, y }],
+          color,
+          lineWidth,
+          isDashed,
+          opacity: inkOpacity,
+        },
+      ]);
     }
 
     currentPointsRef.current = [];
@@ -1032,7 +1173,13 @@ export const WhiteboardCanvas: React.FC = () => {
 
   const handleClear = () => {
     commitToHistory();
-    setElements([]);
+    const hasLocked = elements.some((el) => el.locked);
+    if (hasLocked) {
+      setElements((prev) => prev.filter((el) => el.locked));
+      notifyBoard('Đã xóa hết nét viết (giữ nguyên trang PDF/nền đã khóa).');
+    } else {
+      setElements([]);
+    }
   };
 
   const handleDownload = () => {
@@ -1041,8 +1188,37 @@ export const WhiteboardCanvas: React.FC = () => {
     const url = canvas.toDataURL('image/png');
     const a = document.createElement('a');
     a.href = url;
-    a.download = `bang_phan_ch_edtech_${Date.now()}.png`;
+    a.download = `${activeLesson.title.replace(/\s+/g, '_')}_trang_${activePageIdx + 1}.png`;
     a.click();
+    notifyBoard('Đã tải ảnh PNG trang hiện tại.');
+  };
+
+  const handleSaveChNote = () => {
+    closeMenus();
+    exportLessonToChNote(activeLesson);
+    notifyBoard(`Đã lưu file "${activeLesson.title}.chnote" về máy.`);
+  };
+
+  const handleExportPdf = async () => {
+    closeMenus();
+    setIsBusyIO(true);
+    try {
+      const w = canvasRef.current?.clientWidth || 1280;
+      const h = canvasRef.current?.clientHeight || 760;
+      await exportLessonToPdf(activeLesson, w, h, imageCacheRef.current);
+      notifyBoard(`Đã xuất PDF "${activeLesson.title}.pdf" (${activeLesson.pages.length} trang).`);
+    } catch (err) {
+      notifyBoard(err instanceof Error ? err.message : 'Lỗi khi xuất file PDF.');
+    } finally {
+      setIsBusyIO(false);
+    }
+  };
+
+  const triggerFilePicker = (accept: string) => {
+    closeMenus();
+    if (!fileInputRef.current) return;
+    fileInputRef.current.accept = accept;
+    fileInputRef.current.click();
   };
 
   // Stamp: Mặt phẳng (P) & Đường xiên a chuẩn SGK 11 lên Bảng Phấn
@@ -1496,6 +1672,16 @@ export const WhiteboardCanvas: React.FC = () => {
   };
 
   const activePageIdx = activeLesson.pages.findIndex((p) => p.id === activePage.id);
+  const selectedElement = useMemo(
+    () => elements.find((el) => el.id === selectedElementId) || null,
+    [elements, selectedElementId]
+  );
+
+  const filteredLessons = useMemo(() => {
+    const q = lessonSearch.trim().toLowerCase();
+    if (!q) return notebook.lessons;
+    return notebook.lessons.filter((l) => l.title.toLowerCase().includes(q));
+  }, [lessonSearch, notebook.lessons]);
 
   const insertMathSymbol = (sym: string) => {
     if (textDraft) {
@@ -1505,12 +1691,305 @@ export const WhiteboardCanvas: React.FC = () => {
     window.dispatchEvent(new CustomEvent('ch-insert-math-text', { detail: { text: sym } }));
   };
 
+  const leftTools: {
+    id: typeof tool;
+    label: string;
+    shortcut: string;
+    icon: React.ComponentType<{ className?: string }>;
+    group: 1 | 2;
+  }[] = [
+    { id: 'select', label: 'Chọn & Di chuyển nét/ảnh', shortcut: 'V', icon: MousePointer2, group: 1 },
+    { id: 'pen', label: 'Bút viết linh hoạt', shortcut: 'P', icon: PenTool, group: 1 },
+    { id: 'highlighter', label: 'Bút dạ quang', shortcut: 'H', icon: Highlighter, group: 1 },
+    { id: 'eraser', label: 'Tẩy nét viết', shortcut: 'E', icon: Eraser, group: 1 },
+    { id: 'text', label: 'Viết chữ / Công thức', shortcut: 'T', icon: Type, group: 1 },
+    { id: 'laser', label: 'Bút chỉ Laser', shortcut: 'Z', icon: Sparkles, group: 1 },
+    { id: 'line', label: 'Đoạn thẳng', shortcut: 'L', icon: Minus, group: 2 },
+    { id: 'arrow', label: 'Mũi tên / Véctơ', shortcut: 'A', icon: ArrowUpRight, group: 2 },
+    { id: 'plane', label: 'Mặt phẳng (P)', shortcut: 'M', icon: Layers, group: 2 },
+    { id: 'rect', label: 'Hình chữ nhật', shortcut: 'R', icon: Square, group: 2 },
+    { id: 'circle', label: 'Đường tròn', shortcut: 'C', icon: Circle, group: 2 },
+  ];
+
   return (
-    <div className="relative w-full h-full bg-slate-950 overflow-hidden font-sans select-none flex">
-      {/* Collapsible Multi-Lesson & Multi-Page Notebook Sidebar (qnote.vn inspired) */}
+    <div className="relative w-full h-full bg-slate-950 overflow-hidden font-sans select-none flex flex-col">
+      {/* Hidden universal file picker (.chnote, PDF, images) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            handleImportFiles(e.target.files);
+          }
+        }}
+      />
+
+      {/* ZONE 1: SINGLE-ROW SCIENTIFIC STUDIO TOP BAR */}
+      <header className="h-11 shrink-0 bg-slate-900/95 border-b border-slate-800 px-2.5 flex items-center justify-between gap-2 z-30 text-xs">
+        {/* Left Cluster: Notebook + Inline File Rename + Open/Import + Save/Export */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            onClick={() => {
+              closeMenus();
+              setShowNotebookSidebar((v) => !v);
+            }}
+            className={`px-2 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-colors shrink-0 ${
+              showNotebookSidebar
+                ? 'bg-sky-600 text-white'
+                : 'bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700'
+            }`}
+            title="Mở Sổ Tay Bài Học & Trang Viết"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Bài Học ({notebook.lessons.length})</span>
+          </button>
+
+          {/* Direct Inline Editable Lesson / File Name */}
+          <div className="flex items-center bg-slate-950/90 border border-slate-700/80 rounded-lg px-2 py-1 max-w-[200px] md:max-w-[250px]">
+            <Pencil className="w-3 h-3 text-slate-400 mr-1.5 shrink-0" />
+            <input
+              type="text"
+              value={activeLesson.title}
+              onChange={(e) => renameLesson(activeLesson.id, e.target.value)}
+              className="bg-transparent text-slate-100 font-semibold text-xs outline-none w-full truncate"
+              title="Nhấn để đặt tên file bài học"
+            />
+          </div>
+
+          {/* Open / Upload File Menu (.chnote, PDF, Image) */}
+          <div className="relative shrink-0">
+            <button
+              onClick={() => {
+                setShowOpenMenu((v) => !v);
+                setShowSaveMenu(false);
+                setIsStampsMenuOpen(false);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 font-semibold flex items-center gap-1.5"
+              title="Mở file .chnote hoặc đẩy PDF / Ảnh bài giảng lên bảng viết"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden md:inline">Mở / Đẩy File</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {showOpenMenu && (
+              <div className="absolute left-0 top-9 z-50 w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1 text-xs">
+                <button
+                  onClick={() => triggerFilePicker('.pdf,application/pdf')}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+                >
+                  <FileText className="w-4 h-4 text-rose-400 shrink-0" />
+                  <div>
+                    <div>Đẩy File PDF Lên Viết Dạy</div>
+                    <div className="text-[10px] text-slate-400 font-normal">Mỗi trang PDF thành 1 trang bảng</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => triggerFilePicker('image/*')}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+                >
+                  <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div>
+                    <div>Chèn Ảnh / Đề Bài</div>
+                    <div className="text-[10px] text-slate-400 font-normal">Hỗ trợ PNG, JPG, WEBP hoặc Ctrl+V</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => triggerFilePicker('.chnote,.json,application/json')}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+                >
+                  <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <div>
+                    <div>Mở File Sổ Tay (.chnote)</div>
+                    <div className="text-[10px] text-slate-400 font-normal">Mở thêm bài giảng đã lưu từ máy</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => {
+                    closeMenus();
+                    addLesson();
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg bg-sky-950/60 hover:bg-sky-900/70 text-sky-200 font-semibold flex items-center gap-2 border-t border-slate-800 mt-1 pt-2"
+                >
+                  <Plus className="w-4 h-4 text-sky-400" />
+                  <span>Tạo File Bài Viết Mới</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Save / Export File Menu (.chnote, PDF, PNG) */}
+          <div className="relative shrink-0">
+            <button
+              onClick={() => {
+                setShowSaveMenu((v) => !v);
+                setShowOpenMenu(false);
+                setIsStampsMenuOpen(false);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-200 border border-emerald-700/60 font-semibold flex items-center gap-1.5"
+              title="Lưu file về máy (.chnote, .pdf, .png)"
+            >
+              <Save className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden md:inline">Lưu File</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {showSaveMenu && (
+              <div className="absolute left-0 top-9 z-50 w-60 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1 text-xs">
+                <button
+                  onClick={handleSaveChNote}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+                >
+                  <Save className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <div>
+                    <div>Lưu File Bài Giảng (.chnote)</div>
+                    <div className="text-[10px] text-slate-400 font-normal">Mở lại & chỉnh sửa nguyên vẹn</div>
+                  </div>
+                </button>
+                <button
+                  onClick={handleExportPdf}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+                >
+                  <FileText className="w-4 h-4 text-rose-400 shrink-0" />
+                  <div>
+                    <div>Xuất PDF Toàn Bài ({activeLesson.pages.length} trang)</div>
+                    <div className="text-[10px] text-slate-400 font-normal">Gửi học sinh / in ấn</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => {
+                    closeMenus();
+                    handleDownload();
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-100 font-semibold flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4 text-sky-400 shrink-0" />
+                  <div>Tải Ảnh Trang Hiện Tại (.png)</div>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Center Cluster: Teaching Tools (Mẫu SGK, Casio, 3D, Video Recorder) */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="relative">
+            <button
+              onClick={() => {
+                setIsStampsMenuOpen((v) => !v);
+                setShowOpenMenu(false);
+                setShowSaveMenu(false);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold flex items-center gap-1 text-xs"
+              title="Thư viện hình mẫu không gian SGK"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden lg:inline">Mẫu SGK</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {isStampsMenuOpen && (
+              <div className="absolute left-0 top-9 z-50 w-80 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl p-2 space-y-1 text-xs max-h-96 overflow-y-auto">
+                <div className="text-[10px] font-bold text-slate-400 uppercase px-2 py-0.5">Mô Hình Chuẩn SGK Không Gian</div>
+                <button onClick={handleStampPrism} className="w-full text-left px-2.5 py-2 rounded-lg bg-sky-950/60 text-sky-200 border border-sky-800/80 hover:bg-sky-900/60 font-semibold">
+                  🌟 Lăng trụ đứng tam giác ABC.A'B'C' (SGK 11)
+                </button>
+                <button onClick={handleStampPlaneP} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium">
+                  📐 Mặt phẳng (P) & Đường xiên a (SGK 11)
+                </button>
+                <button onClick={handleStampPyramid} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium">
+                  📐 Hình chóp đều S.ABCD (SO ⊥ đáy)
+                </button>
+                <button onClick={handleStampPyramidSA} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium">
+                  📐 Hình chóp S.ABCD (SA ⊥ đáy ABCD - Đề THPT)
+                </button>
+                <button onClick={handleStampSlicingPlane} className="w-full text-left px-2.5 py-1.5 rounded-lg text-amber-300 bg-amber-950/30 hover:bg-amber-900/40 font-medium">
+                  ✂️ Mặt phẳng thiết diện cắt khối đa diện (MNPQ)
+                </button>
+                <button onClick={handleStampTetrahedron} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium">
+                  📐 Tứ diện đều S.ABC (Chóp tam giác)
+                </button>
+                <button onClick={handleStampCuboid} className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium">
+                  📐 Hình hộp chữ nhật ABCD.A'B'C'D'
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent('ch-toggle-casio'))}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-semibold flex items-center gap-1"
+            title="Mở Máy Tính Casio fx-580VN X"
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Casio</span>
+          </button>
+
+          <button
+            onClick={() => setShowInline3D((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1 border transition-colors ${
+              showInline3D
+                ? 'bg-sky-600 text-white border-sky-500'
+                : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+            }`}
+            title="Xem và xoay khối 3D 360° song song với bảng"
+          >
+            <RotateCw className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">360° Tại Chỗ</span>
+          </button>
+
+          <button
+            onClick={handleConvertTo3D}
+            className="px-2.5 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-lg font-bold flex items-center gap-1 shadow-md"
+            title="Tái cấu trúc hình vẽ và mở Không Gian 3D"
+          >
+            <Box className="w-3.5 h-3.5 text-amber-300" />
+            <span>Sang 3D</span>
+          </button>
+
+          <LessonRecorderControl
+            boardCanvasRef={canvasRef}
+            overlayCanvasRef={overlayCanvasRef}
+            lessonTitle={activeLesson.title}
+          />
+        </div>
+
+        {/* Right Cluster: Undo / Redo / Clear */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            onClick={handleUndo}
+            disabled={undoStack.length === 0}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white disabled:opacity-30 hover:bg-slate-800"
+            title="Hoàn tác (Ctrl+Z)"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+          <button
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white disabled:opacity-30 hover:bg-slate-800"
+            title="Làm lại (Ctrl+Y)"
+          >
+            <RotateCw className="w-4 h-4" />
+          </button>
+          <button
+            onClick={handleClear}
+            className="p-1.5 rounded-lg text-rose-400 hover:text-rose-200 hover:bg-rose-950/60"
+            title="Xóa nét viết trang hiện tại"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* MAIN STUDIO WORKSPACE */}
+      <div className="flex-1 flex min-h-0 relative">
+      {/* Collapsible Multi-Lesson & Multi-Page Notebook Sidebar */}
       {showNotebookSidebar && (
         <aside className="w-64 shrink-0 h-full bg-slate-900 border-r border-slate-800 flex flex-col z-30 text-xs">
-          <div className="h-11 px-3 border-b border-slate-800 flex items-center justify-between">
+          <div className="h-10 px-3 border-b border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-1.5 font-bold text-slate-100">
               <BookOpen className="w-4 h-4 text-sky-400" />
               <span>Sổ Tay Bài Học</span>
@@ -1524,6 +2003,16 @@ export const WhiteboardCanvas: React.FC = () => {
             </button>
           </div>
 
+          <div className="p-2 border-b border-slate-800/80">
+            <input
+              type="text"
+              value={lessonSearch}
+              onChange={(e) => setLessonSearch(e.target.value)}
+              placeholder="Tìm tên bài viết..."
+              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 outline-none"
+            />
+          </div>
+
           {/* Lessons List */}
           <div className="flex-1 overflow-y-auto p-2 space-y-3">
             <div>
@@ -1534,14 +2023,14 @@ export const WhiteboardCanvas: React.FC = () => {
                 <button
                   onClick={addLesson}
                   className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1 text-[11px]"
-                  title="Tạo bài học mới"
+                  title="Tạo file bài học mới"
                 >
                   <Plus className="w-3 h-3" />
                   <span>Bài mới</span>
                 </button>
               </div>
               <div className="space-y-1">
-                {notebook.lessons.map((lesson) => {
+                {filteredLessons.map((lesson) => {
                   const isCurrent = lesson.id === activeLesson.id;
                   return (
                     <div
@@ -1580,18 +2069,31 @@ export const WhiteboardCanvas: React.FC = () => {
                       ) : (
                         <div className="flex items-center justify-between gap-1">
                           <span className="font-semibold truncate">{lesson.title}</span>
-                          {notebook.lessons.length > 1 && (
+                          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                deleteLesson(lesson.id);
+                                setEditingLessonId(lesson.id);
+                                setEditingTitle(lesson.title);
                               }}
-                              className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-rose-400"
-                              title="Xóa bài học"
+                              className="p-0.5 rounded text-slate-400 hover:text-sky-400"
+                              title="Đổi tên bài học"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Pencil className="w-3 h-3" />
                             </button>
-                          )}
+                            {notebook.lessons.length > 1 && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteLesson(lesson.id);
+                                }}
+                                className="p-0.5 rounded text-slate-400 hover:text-rose-400"
+                                title="Xóa bài học"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
                       <div className="text-[10px] text-slate-400 mt-0.5">{lesson.pages.length} trang viết</div>
@@ -1637,7 +2139,7 @@ export const WhiteboardCanvas: React.FC = () => {
                     }`}
                   >
                     <span className="truncate">
-                      Trang {idx + 1} · {p.elements.length} nét
+                      {p.title || `Trang ${idx + 1}`} · {p.elements.length}
                     </span>
                     {activeLesson.pages.length > 1 && (
                       <button
@@ -1659,11 +2161,244 @@ export const WhiteboardCanvas: React.FC = () => {
         </aside>
       )}
 
-      {/* Main Dual-Canvas Writing Area */}
-      <div className="relative flex-1 h-full min-w-0">
+      {/* ZONE 2: LEFT VERTICAL COMPACT TOOL RAIL + FLEXIBLE PEN CUSTOMIZER */}
+      <aside className="w-12 shrink-0 h-full bg-slate-900/95 border-r border-slate-800 flex flex-col items-center py-2 gap-1 z-20 overflow-y-auto">
+        {leftTools
+          .filter((t) => t.group === 1)
+          .map((item) => {
+            const Icon = item.icon;
+            const active = tool === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  if (item.id === 'pen' && tool === 'pen') {
+                    setShowPenPopover((v) => !v);
+                  } else {
+                    setTool(item.id);
+                    if (item.id !== 'select') setSelectedElementId(null);
+                  }
+                }}
+                className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all relative ${
+                  active
+                    ? item.id === 'eraser' || item.id === 'laser'
+                      ? 'bg-rose-600 text-white shadow-sm'
+                      : 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+                title={`${item.label} (${item.shortcut})`}
+              >
+                <Icon className="w-4 h-4" />
+              </button>
+            );
+          })}
+
+        <div className="w-6 h-px bg-slate-800 my-1" />
+
+        {leftTools
+          .filter((t) => t.group === 2)
+          .map((item) => {
+            const Icon = item.icon;
+            const active = tool === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setTool(item.id);
+                  setSelectedElementId(null);
+                }}
+                className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all ${
+                  active
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+                title={`${item.label} (${item.shortcut})`}
+              >
+                <Icon className="w-4 h-4" />
+              </button>
+            );
+          })}
+
+        <div className="w-6 h-px bg-slate-800 my-1" />
+
+        {/* Flexible Pen & Color Settings Trigger */}
+        <button
+          onClick={() => setShowPenPopover((v) => !v)}
+          className={`w-9 h-9 rounded-lg flex flex-col items-center justify-center gap-0.5 border transition-colors ${
+            showPenPopover
+              ? 'bg-slate-800 border-sky-500 text-white'
+              : 'border-slate-700/70 text-slate-300 hover:bg-slate-800'
+          }`}
+          title="Tuỳ chỉnh đầu bút, cỡ nét, độ mờ, màu & nét đứt"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span
+            className="w-4 h-1.5 rounded-full border border-white/30"
+            style={{ backgroundColor: color }}
+          />
+        </button>
+
+        {/* Quick Color Dots right on the rail for 1-click speed */}
+        <div className="flex flex-col items-center gap-1.5 pt-1">
+          {colors.slice(0, 5).map((c) => (
+            <button
+              key={c.hex}
+              onClick={() => setColor(c.hex)}
+              className={`w-4 h-4 rounded-full border transition-transform ${
+                color === c.hex ? 'border-sky-400 scale-125 ring-2 ring-sky-500/40' : 'border-slate-600 hover:scale-110'
+              }`}
+              style={{ backgroundColor: c.hex }}
+              title={c.name}
+            />
+          ))}
+        </div>
+      </aside>
+
+      {/* Contextual Pen Customizer Popover */}
+      {showPenPopover && (
+        <div className="absolute left-14 top-3 z-40 w-64 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-2xl shadow-2xl p-3 space-y-3 text-xs text-slate-200">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+            <span className="font-bold text-white">Bút Viết Linh Hoạt</span>
+            <button onClick={() => setShowPenPopover(false)} className="text-slate-400 hover:text-white">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* 4 Nib Types */}
+          <div>
+            <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Kiểu đầu bút</div>
+            <div className="grid grid-cols-2 gap-1">
+              {[
+                { id: 'ballpoint' as PenPreset, label: 'Bút bi đều' },
+                { id: 'fountain' as PenPreset, label: 'Bút mực thanh đậm' },
+                { id: 'chalk' as PenPreset, label: 'Phấn bảng' },
+                { id: 'highlighter' as PenPreset, label: 'Dạ quang' },
+              ].map((nib) => (
+                <button
+                  key={nib.id}
+                  onClick={() => {
+                    setPenPreset(nib.id);
+                    setTool(nib.id === 'highlighter' ? 'highlighter' : 'pen');
+                  }}
+                  className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                    penPreset === nib.id
+                      ? 'bg-sky-600 text-white border-sky-500'
+                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                  }`}
+                >
+                  {nib.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Smooth Line Width Slider */}
+          <div>
+            <div className="flex justify-between text-[11px] mb-1">
+              <span className="text-slate-400">Cỡ nét</span>
+              <span className="font-mono font-bold text-sky-400">{lineWidth} px</span>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={18}
+              step={0.5}
+              value={lineWidth}
+              onChange={(e) => setLineWidth(parseFloat(e.target.value))}
+              className="w-full accent-sky-500"
+            />
+          </div>
+
+          {/* Opacity Slider */}
+          <div>
+            <div className="flex justify-between text-[11px] mb-1">
+              <span className="text-slate-400">Độ đậm mực</span>
+              <span className="font-mono font-bold text-sky-400">{Math.round(inkOpacity * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.3}
+              max={1}
+              step={0.05}
+              value={inkOpacity}
+              onChange={(e) => setInkOpacity(parseFloat(e.target.value))}
+              className="w-full accent-sky-500"
+            />
+          </div>
+
+          {/* Full Color Palette + Free Color Picker */}
+          <div>
+            <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Màu mực & Bảng màu tự chọn</div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {colors.map((c) => (
+                <button
+                  key={c.hex}
+                  onClick={() => setColor(c.hex)}
+                  className={`w-5 h-5 rounded-full border-2 ${
+                    color === c.hex ? 'border-sky-400 scale-110' : 'border-slate-600'
+                  }`}
+                  style={{ backgroundColor: c.hex }}
+                  title={c.name}
+                />
+              ))}
+              <input
+                type="color"
+                value={color}
+                onChange={(e) => setColor(e.target.value)}
+                className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
+                title="Chọn bất kỳ màu nào"
+              />
+            </div>
+          </div>
+
+          {/* Toggles: Dashed & Auto-Snap */}
+          <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800">
+            <button
+              onClick={() => setIsDashed((v) => !v)}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border ${
+                isDashed
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/70'
+                  : 'bg-slate-800 text-slate-400 border-slate-700'
+              }`}
+            >
+              {isDashed ? '- - Nét đứt' : '— Nét liền'}
+            </button>
+            <button
+              onClick={() => setAutoSnap((v) => !v)}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border flex items-center justify-center gap-1 ${
+                autoSnap
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/70'
+                  : 'bg-slate-800 text-slate-400 border-slate-700'
+              }`}
+            >
+              <Wand2 className="w-3 h-3" />
+              <span>Nắn nét</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ZONE 3: CLEAN DUAL-LAYER CANVAS AREA */}
+      <div
+        className="relative flex-1 h-full min-w-0"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }}
+        onDragLeave={() => setIsDraggingFile(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(false);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            handleImportFiles(e.dataTransfer.files);
+          }
+        }}
+      >
       <canvas
         ref={canvasRef}
-        className="w-full h-full cursor-crosshair touch-none block"
+        className={`w-full h-full touch-none block ${
+          tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
+        }`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1673,6 +2408,47 @@ export const WhiteboardCanvas: React.FC = () => {
         ref={overlayCanvasRef}
         className="pointer-events-none absolute inset-0 w-full h-full"
       />
+
+      {/* Drag & Drop File Overlay */}
+      {isDraggingFile && (
+        <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-sky-400 bg-sky-950/60 backdrop-blur-xs flex flex-col items-center justify-center text-sky-100">
+          <Upload className="w-10 h-10 text-sky-400 mb-2 animate-bounce" />
+          <div className="text-sm font-bold">Thả Ảnh, File PDF hoặc Sổ Tay (.chnote) vào đây</div>
+          <div className="text-xs text-sky-300 mt-1">PDF nhiều trang sẽ tự động mở thành các trang bảng để viết dạy ngay</div>
+        </div>
+      )}
+
+      {/* Selected Element Quick Action Pill */}
+      {tool === 'select' && selectedElement && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-sky-500/60 shadow-xl text-xs text-slate-100">
+          <span className="text-slate-300 font-medium">
+            {selectedElement.type === 'image' ? 'Ảnh / Trang tài liệu' : 'Đối tượng đã chọn'}
+          </span>
+          {selectedElement.type === 'image' && (
+            <button
+              onClick={() =>
+                setElements((prev) =>
+                  prev.map((el) => (el.id === selectedElement.id ? { ...el, locked: !el.locked } : el))
+                )
+              }
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold flex items-center gap-1"
+            >
+              {selectedElement.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+              <span>{selectedElement.locked ? 'Mở khóa kéo' : 'Khóa làm nền'}</span>
+            </button>
+          )}
+          <button
+            onClick={() => {
+              commitToHistory();
+              setElements((prev) => prev.filter((el) => el.id !== selectedElement.id));
+              setSelectedElementId(null);
+            }}
+            className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold"
+          >
+            Xóa
+          </button>
+        </div>
+      )}
 
       {/* Inline Click-to-Type Text Input */}
       {textDraft && (
@@ -1693,394 +2469,99 @@ export const WhiteboardCanvas: React.FC = () => {
           placeholder="Nhập công thức / ghi chú (Enter xong)..."
           style={{
             left: Math.max(12, textDraft.x),
-            top: Math.max(56, textDraft.y),
+            top: Math.max(16, textDraft.y),
             color: paperStyle === 'chalkboard' ? '#ffffff' : '#0f172a',
           }}
           className="absolute z-30 min-w-[210px] max-w-sm px-2.5 py-1.5 rounded-lg border-2 border-sky-500 bg-slate-900/90 text-sm font-medium shadow-xl focus:outline-none backdrop-blur-xs"
         />
       )}
 
-      {/* Floating Blackboard Toolbar */}
-      <div className="absolute top-3 left-1/2 transform -translate-x-1/2 flex flex-wrap items-center justify-center gap-1 bg-slate-800/95 backdrop-blur-md border border-slate-700/80 p-1.5 rounded-xl shadow-2xl text-xs z-20 transition-all max-w-[96vw]">
-        {/* Sổ Tay Bài Học Toggle */}
-        <button
-          onClick={() => setShowNotebookSidebar((v) => !v)}
-          className={`px-2 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-colors ${
-            showNotebookSidebar
-              ? 'bg-sky-600 text-white shadow-xs'
-              : 'bg-slate-700/80 text-slate-200 hover:bg-slate-600'
-          }`}
-          title="Mở Sổ Tay Bài Học & Trang Viết"
-        >
-          <BookOpen className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Bài Học ({notebook.lessons.length})</span>
-        </button>
-
-        <div className="h-4 w-px bg-slate-700 mx-0.5" />
-
-        {/* Undo / Redo */}
-        <button
-          onClick={handleUndo}
-          disabled={undoStack.length === 0}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none hover:bg-slate-700 transition-colors"
-          title="Hoàn tác (Ctrl+Z)"
-        >
-          <RotateCcw className="w-4 h-4" />
-        </button>
-        <button
-          onClick={handleRedo}
-          disabled={redoStack.length === 0}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none hover:bg-slate-700 transition-colors"
-          title="Làm lại (Ctrl+Y)"
-        >
-          <RotateCw className="w-4 h-4" />
-        </button>
-
-        <div className="h-4 w-px bg-slate-700 mx-0.5" />
-
-        {/* 1. Freehand Chalk Pen */}
-        <button
-          onClick={() => setTool('pen')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'pen' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
-          }`}
-          title="Bút phấn vẽ tự do (P)"
-        >
-          <PenTool className="w-4 h-4" />
-        </button>
-
-        {/* 1b. Highlighter */}
-        <button
-          onClick={() => setTool('highlighter')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'highlighter' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
-          }`}
-          title="Bút dạ quang (H)"
-        >
-          <Highlighter className="w-4 h-4" />
-        </button>
-
-        {/* 2. Straight Line (Ruler) */}
-        <button
-          onClick={() => setTool('line')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'line' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
-          }`}
-          title="Thước thẳng / Đoạn thẳng (L)"
-        >
-          <Minus className="w-4 h-4" />
-        </button>
-
-        {/* 3. MẶT PHẲNG KHÔNG GIAN (P) - CÔNG CỤ ĐẶC TRƯNG */}
-        <button
-          onClick={() => setTool('plane')}
-          className={`px-2 py-1.5 rounded-lg font-bold flex items-center space-x-1 transition-all ${
-            tool === 'plane'
-              ? 'bg-sky-500 text-white shadow-md'
-              : 'bg-sky-950/60 text-sky-300 border border-sky-800/60 hover:bg-sky-900/60'
-          }`}
-          title="Dựng Mặt Phẳng (P) (M)"
-        >
-          <Layers className="w-4 h-4" />
-          <span className="hidden md:inline">Mặt Phẳng (P)</span>
-        </button>
-
-        {/* 4. Rectangle */}
-        <button
-          onClick={() => setTool('rect')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'rect' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
-          }`}
-          title="Hình chữ nhật (R)"
-        >
-          <Square className="w-4 h-4" />
-        </button>
-
-        {/* 5. Circle */}
-        <button
-          onClick={() => setTool('circle')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'circle' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
-          }`}
-          title="Đường tròn (C)"
-        >
-          <Circle className="w-4 h-4" />
-        </button>
-
-        {/* 5b. Inline Text */}
-        <button
-          onClick={() => setTool('text')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'text' ? 'bg-primary-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
-          }`}
-          title="Viết chữ / Công thức nhanh (T)"
-        >
-          <Type className="w-4 h-4" />
-        </button>
-
-        {/* 5c. Laser Pointer */}
-        <button
-          onClick={() => setTool('laser')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'laser' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-400 hover:text-rose-300 hover:bg-slate-700'
-          }`}
-          title="Bút chỉ Laser giảng bài (Z)"
-        >
-          <Sparkles className="w-4 h-4" />
-        </button>
-
-        {/* 6. Nét Đứt (- - -) Toggle */}
-        <button
-          onClick={() => setIsDashed((v) => !v)}
-          className={`px-2 py-1 rounded-lg text-xs font-bold border transition-colors ${
-            isDashed
-              ? 'bg-amber-500/20 text-amber-300 border-amber-500/80'
-              : 'border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-white'
-          }`}
-          title="Chế độ Nét đứt (- - -) (D)"
-        >
-          {isDashed ? '- - Nét Đứt' : '— Nét Liền'}
-        </button>
-
-        {/* 6b. Smart Ink Auto-Snap */}
-        <button
-          onClick={() => setAutoSnap((v) => !v)}
-          className={`px-2 py-1 rounded-lg text-xs font-bold border flex items-center gap-1 transition-colors ${
-            autoSnap
-              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60'
-              : 'border-slate-700 text-slate-400 hover:bg-slate-700 hover:text-white'
-          }`}
-          title="Tự động nắn nét thẳng/đa giác/tròn khi vẽ tay"
-        >
-          <Wand2 className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">Nắn nét</span>
-        </button>
-
-        {/* 7. Eraser */}
-        <button
-          onClick={() => setTool('eraser')}
-          className={`p-1.5 rounded-lg transition-colors ${
-            tool === 'eraser' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-400 hover:text-white hover:bg-slate-700'
-          }`}
-          title="Tẩy (E)"
-        >
-          <Eraser className="w-4 h-4" />
-        </button>
-
-        <div className="h-4 w-px bg-slate-700 mx-0.5" />
-
-        {/* Colors Palette */}
-        <div className="flex items-center space-x-1.5 px-1">
-          {colors.map((c) => (
-            <button
-              key={c.hex}
-              onClick={() => setColor(c.hex)}
-              className={`w-4 h-4 rounded-full border-2 transition-transform ${
-                color === c.hex ? 'border-primary-400 scale-125 ring-2 ring-primary-500/40' : 'border-slate-500/40 hover:scale-110'
-              }`}
-              style={{ backgroundColor: c.hex }}
-              title={c.name}
-            />
-          ))}
+      {/* Board Toast Notice (IO & Export Feedback) */}
+      {(boardNotice || isBusyIO) && (
+        <div className="absolute bottom-14 left-4 z-30 px-3 py-2 rounded-xl bg-slate-900/95 border border-sky-500/60 text-xs text-sky-100 font-medium shadow-2xl">
+          {isBusyIO ? 'Đang xử lý tài liệu PDF/Ảnh...' : boardNotice}
         </div>
+      )}
 
-        {/* Thickness pills */}
-        <div className="flex items-center space-x-1 px-1 border-l border-slate-700">
-          {[2, 3.5, 6].map((w) => (
-            <button
-              key={w}
-              onClick={() => setLineWidth(w)}
-              className={`w-5 h-5 rounded flex items-center justify-center text-[10px] font-bold transition-colors ${
-                lineWidth === w ? 'bg-slate-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-              title={`Cỡ nét ${w}px`}
-            >
-              {w === 2 ? 'S' : w === 3.5 ? 'M' : 'L'}
-            </button>
-          ))}
-        </div>
+      {/* Compact Bottom Floating Pill: Multi-Page Switcher + Popover for Paper & Math Symbols */}
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 bg-slate-900/92 backdrop-blur-md border border-slate-700/80 px-2.5 py-1 rounded-xl shadow-2xl text-xs">
+        <button
+          onClick={() => switchRelativePage(-1)}
+          disabled={activePageIdx <= 0}
+          className="p-1 rounded hover:bg-slate-700 text-slate-300 disabled:opacity-30"
+          title="Trang trước (PageUp)"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+        </button>
+        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-100 font-bold tabular-nums">
+          Trang {activePageIdx + 1}/{activeLesson.pages.length}
+        </span>
+        <button
+          onClick={() => switchRelativePage(1)}
+          disabled={activePageIdx >= activeLesson.pages.length - 1}
+          className="p-1 rounded hover:bg-slate-700 text-slate-300 disabled:opacity-30"
+          title="Trang sau (PageDown)"
+        >
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={() => addPage(false)}
+          className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1"
+          title="Thêm trang mới vào bài học hiện tại"
+        >
+          <Plus className="w-3 h-3" />
+          <span>Trang mới</span>
+        </button>
 
         <div className="h-4 w-px bg-slate-700 mx-0.5" />
 
-        {/* Mẫu SGK Dropdown */}
+        {/* Popover toggle for Paper Styles & Math Symbols (keeps canvas clean!) */}
         <div className="relative">
           <button
-            onClick={() => setIsStampsMenuOpen((v) => !v)}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-700 text-slate-200 hover:bg-slate-600 font-bold flex items-center space-x-1 text-xs"
-            title="Thư viện hình mẫu không gian SGK"
+            onClick={() => setShowPaperPopover((v) => !v)}
+            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold flex items-center gap-1"
+            title="Chọn mẫu giấy & chèn ký hiệu Toán nhanh"
           >
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            <span>Mẫu SGK</span>
-            <ChevronDown className="w-3 h-3 text-slate-400" />
+            <span>{PAPER_OPTIONS.find((p) => p.id === paperStyle)?.badge || 'Giấy'}</span>
+            <span className="text-amber-300 font-mono">· ⊥△∠</span>
           </button>
 
-          {isStampsMenuOpen && (
-            <div className="absolute left-0 top-9 z-50 w-80 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl p-2 space-y-1 animate-in fade-in text-xs max-h-96 overflow-y-auto">
-              <div className="text-[10px] font-bold text-slate-400 uppercase px-2 py-0.5">Mô Hình Chuẩn SGK Không Gian</div>
-              <button
-                onClick={handleStampPrism}
-                className="w-full text-left px-2.5 py-2 rounded-lg bg-sky-950/60 text-sky-200 border border-sky-800/80 hover:bg-sky-900/60 font-semibold flex items-center justify-between"
-              >
-                <span>🌟 Lăng trụ đứng tam giác ABC.A'B'C' (SGK 11)</span>
-              </button>
-              <button
-                onClick={handleStampPlaneP}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium"
-              >
-                📐 Mặt phẳng (P) & Đường xiên a (SGK 11)
-              </button>
-              <button
-                onClick={handleStampPyramid}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium"
-              >
-                📐 Hình chóp đều S.ABCD (SO ⊥ đáy)
-              </button>
-              <button
-                onClick={handleStampPyramidSA}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium"
-              >
-                📐 Hình chóp S.ABCD (SA ⊥ đáy ABCD - Đề THPT)
-              </button>
-              <button
-                onClick={handleStampSlicingPlane}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-amber-300 bg-amber-950/30 hover:bg-amber-900/40 font-medium"
-              >
-                ✂️ Mặt phẳng thiết diện cắt khối đa diện (MNPQ)
-              </button>
-              <button
-                onClick={handleStampTetrahedron}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium"
-              >
-                📐 Tứ diện đều S.ABC (Chóp tam giác)
-              </button>
-              <button
-                onClick={handleStampCuboid}
-                className="w-full text-left px-2.5 py-1.5 rounded-lg text-slate-300 hover:bg-slate-700 font-medium"
-              >
-                📐 Hình hộp chữ nhật ABCD.A'B'C'D'
-              </button>
+          {showPaperPopover && (
+            <div className="absolute bottom-10 right-0 z-40 w-72 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-3 space-y-2.5 text-xs">
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Mẫu giấy trang hiện tại</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {PAPER_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => setPaperStyle(opt.id)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                        paperStyle === opt.id
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {opt.badge}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="pt-2 border-t border-slate-800">
+                <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Chèn nhanh ký hiệu Toán</div>
+                <div className="flex flex-wrap gap-1">
+                  {QUICK_MATH_SYMBOLS.map((sym) => (
+                    <button
+                      key={sym}
+                      onClick={() => insertMathSymbol(sym)}
+                      className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono font-semibold"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
-        </div>
-
-        {/* Casio fx-580VN X Quick Toggle */}
-        <button
-          onClick={() => window.dispatchEvent(new CustomEvent('ch-toggle-casio'))}
-          className="px-2 py-1.5 rounded-lg bg-emerald-950/70 text-emerald-300 border border-emerald-700/70 hover:bg-emerald-900/70 font-bold flex items-center gap-1 text-xs"
-          title="Mở Máy Tính Casio fx-580VN X"
-        >
-          <Calculator className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Casio</span>
-        </button>
-
-        {/* Inline 360° Preview Toggle */}
-        <button
-          onClick={() => setShowInline3D((v) => !v)}
-          className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center space-x-1 text-xs transition-colors ${
-            showInline3D
-              ? 'bg-sky-600 text-white shadow-sm'
-              : 'bg-slate-700 text-slate-200 hover:bg-slate-600'
-          }`}
-          title="Xem và xoay khối 3D 360° trực tiếp ngay bên cạnh Bảng Phấn"
-        >
-          <RotateCw className="w-3.5 h-3.5" />
-          <span>360° Tại Chỗ</span>
-        </button>
-
-        {/* HERO BUTTON: CHUYỂN SANG 3D */}
-        <button
-          onClick={handleConvertTo3D}
-          className="px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-lg font-bold flex items-center space-x-1.5 shadow-lg text-xs transition-transform hover:scale-105 active:scale-95"
-          title="Tái cấu trúc hình vẽ trên bảng phấn và mở Không Gian 3D tương tác 360°"
-        >
-          <Box className="w-4 h-4 text-amber-300 animate-pulse" />
-          <span>Sang 3D</span>
-        </button>
-
-        {/* Clear & Download */}
-        <button
-          onClick={handleClear}
-          className="p-1.5 rounded-lg text-rose-400 hover:text-rose-200 hover:bg-rose-950/50"
-          title="Xóa sạch trang hiện tại"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
-        <button
-          onClick={handleDownload}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700"
-          title="Tải ảnh trang bảng PNG"
-        >
-          <Download className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Bottom Floating Bar: Multi-Page Switcher, Paper Templates & Quick Math Symbols */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-1.5 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 px-2.5 py-1.5 rounded-xl shadow-2xl text-xs max-w-[95vw]">
-        {/* Page Switcher */}
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => switchRelativePage(-1)}
-            disabled={activePageIdx <= 0}
-            className="p-1 rounded hover:bg-slate-700 text-slate-300 disabled:opacity-30"
-            title="Trang trước (PageUp)"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-100 font-bold tabular-nums">
-            Trang {activePageIdx + 1}/{activeLesson.pages.length}
-          </span>
-          <button
-            onClick={() => switchRelativePage(1)}
-            disabled={activePageIdx >= activeLesson.pages.length - 1}
-            className="p-1 rounded hover:bg-slate-700 text-slate-300 disabled:opacity-30"
-            title="Trang sau (PageDown)"
-          >
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => addPage(false)}
-            className="ml-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1"
-            title="Thêm trang mới vào bài học hiện tại"
-          >
-            <Plus className="w-3 h-3" />
-            <span>Trang mới</span>
-          </button>
-        </div>
-
-        <div className="h-4 w-px bg-slate-700" />
-
-        {/* Paper Templates */}
-        <div className="flex items-center gap-1">
-          {PAPER_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              onClick={() => setPaperStyle(opt.id)}
-              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
-                paperStyle === opt.id
-                  ? 'bg-sky-600 text-white'
-                  : 'bg-slate-800/80 text-slate-400 hover:text-white hover:bg-slate-700'
-              }`}
-              title={opt.label}
-            >
-              {opt.badge}
-            </button>
-          ))}
-        </div>
-
-        <div className="hidden md:block h-4 w-px bg-slate-700" />
-
-        {/* Quick Math Symbols Strip */}
-        <div className="hidden md:flex items-center gap-0.5">
-          {QUICK_MATH_SYMBOLS.map((sym) => (
-            <button
-              key={sym}
-              onClick={() => insertMathSymbol(sym)}
-              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-mono text-[11px] font-semibold"
-              title={`Chèn nhanh "${sym}"`}
-            >
-              {sym}
-            </button>
-          ))}
         </div>
       </div>
       </div>
@@ -2131,6 +2612,7 @@ export const WhiteboardCanvas: React.FC = () => {
           </div>
         </div>
       )}
+      </div>
 
       {/* MODAL: TÁI CẤU TRÚC KHỐI 3D TỪ NÉT VẼ BẢNG PHẤN */}
       {is3DModalOpen && (

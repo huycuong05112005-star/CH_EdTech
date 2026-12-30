@@ -1,23 +1,41 @@
 // ==============================================================================
 // CH EdTech — High-Performance Multi-Lesson Notebook Engine & Cached Paper Renderer
-// Supports multi-lesson & multi-page notebooks, 6 cached CanvasPattern paper styles,
-// and midpoint quadratic Bézier smooth ink rendering.
+// Supports multi-lesson & multi-page notebooks, .chnote import/export,
+// variable-width calligraphy/ballpoint/chalk/highlighter inks, hit-testing,
+// and 6 cached CanvasPattern paper styles.
 // ==============================================================================
 
 export type PaperStyle = 'chalkboard' | 'white' | 'dot' | 'grid' | 'lined' | 'oxy';
 
+export type PenPreset = 'ballpoint' | 'fountain' | 'chalk' | 'highlighter';
+
+export interface InkPoint {
+  x: number;
+  y: number;
+  /** Optional stylus/velocity pressure in [0.2, 1.5] */
+  p?: number;
+}
+
 export interface WhiteboardElement {
   id: string;
-  type: 'freehand' | 'highlighter' | 'line' | 'plane' | 'rect' | 'circle' | 'text';
-  points: { x: number; y: number }[];
+  type: 'freehand' | 'highlighter' | 'line' | 'arrow' | 'plane' | 'rect' | 'circle' | 'text' | 'image';
+  points: InkPoint[];
   color: string;
   lineWidth: number;
   isDashed: boolean;
+  penPreset?: PenPreset;
+  opacity?: number;
   fillColor?: string;
   fillOpacity?: number;
   text?: string;
   label?: string;
   fontSize?: number;
+  /** Embedded data URL for images and imported PDF pages */
+  imageDataUrl?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  /** Locked background PDF/worksheet image so eraser preserves it */
+  locked?: boolean;
 }
 
 export interface NotebookPage {
@@ -40,27 +58,42 @@ export interface NotebookState {
   activeLessonId: string;
 }
 
+export interface ChNoteFilePayload {
+  format: 'ch-edtech-notebook';
+  version: 2;
+  exportedAt: string;
+  lesson: NotebookLesson;
+}
+
 const STORAGE_NOTEBOOK_KEY = 'ch_edtech_notebook_v3';
 const LEGACY_WHITEBOARD_KEY = 'ch_edtech_whiteboard_elements_v2';
 
-export function createBlankPage(index: number, paperStyle: PaperStyle = 'chalkboard'): NotebookPage {
+export function createBlankPage(
+  index: number,
+  paperStyle: PaperStyle = 'chalkboard',
+  title?: string
+): NotebookPage {
   return {
     id: `page_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    title: `Trang ${index}`,
+    title: title || `Trang ${index}`,
     paperStyle,
     elements: [],
   };
 }
 
-export function createDefaultLesson(title: string, paperStyle: PaperStyle = 'chalkboard', initialElements: WhiteboardElement[] = []): NotebookLesson {
+export function createDefaultLesson(
+  title: string,
+  paperStyle: PaperStyle = 'chalkboard',
+  initialElements: WhiteboardElement[] = []
+): NotebookLesson {
   const firstPage: NotebookPage = {
-    id: `page_${Date.now()}`,
+    id: `page_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     title: 'Trang 1',
     paperStyle,
     elements: initialElements,
   };
   return {
-    id: `lesson_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    id: `lesson_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     title,
     updatedAt: Date.now(),
     pages: [firstPage],
@@ -77,7 +110,11 @@ export function loadNotebookState(): NotebookState {
     }
     const legacy = localStorage.getItem(LEGACY_WHITEBOARD_KEY);
     const legacyElems = legacy ? (JSON.parse(legacy) as WhiteboardElement[]) : [];
-    const lesson1 = createDefaultLesson('Bài 1: Hình Học Không Gian', 'chalkboard', Array.isArray(legacyElems) ? legacyElems : []);
+    const lesson1 = createDefaultLesson(
+      'Bài 1: Hình Học Không Gian',
+      'chalkboard',
+      Array.isArray(legacyElems) ? legacyElems : []
+    );
     const lesson2 = createDefaultLesson('Bài 2: Hàm Số & Đạo Hàm', 'grid');
     return {
       lessons: [lesson1, lesson2],
@@ -89,12 +126,66 @@ export function loadNotebookState(): NotebookState {
   }
 }
 
-export function persistNotebookState(state: NotebookState) {
+export function persistNotebookState(state: NotebookState): boolean {
   try {
     localStorage.setItem(STORAGE_NOTEBOOK_KEY, JSON.stringify(state));
+    return true;
   } catch {
-    // Ignore storage quota warnings
+    // Ignore localStorage quota exceeded when large PDFs are attached
+    return false;
   }
+}
+
+/**
+ * Serialize the active lesson as a portable `.chnote` file and trigger browser download.
+ */
+export function exportLessonToChNote(lesson: NotebookLesson): void {
+  const payload: ChNoteFilePayload = {
+    format: 'ch-edtech-notebook',
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    lesson,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const safeName = (lesson.title || 'bai_giang')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/\s+/g, '_')
+    .slice(0, 60);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeName}.chnote`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Parse and validate an imported `.chnote` / `.json` lesson file, assigning fresh IDs.
+ */
+export function parseChNoteFile(rawJson: string, fallbackTitle: string): NotebookLesson {
+  const parsed = JSON.parse(rawJson) as Partial<ChNoteFilePayload> & Partial<NotebookLesson>;
+  const sourceLesson = parsed.lesson && Array.isArray(parsed.lesson.pages) ? parsed.lesson : parsed;
+  if (!sourceLesson || !Array.isArray(sourceLesson.pages) || sourceLesson.pages.length === 0) {
+    throw new Error('File không đúng định dạng Sổ Tay CH EdTech (.chnote).');
+  }
+
+  const stamp = Date.now();
+  const newPages: NotebookPage[] = sourceLesson.pages.map((p, idx) => ({
+    id: `page_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+    title: typeof p.title === 'string' && p.title.trim() ? p.title : `Trang ${idx + 1}`,
+    paperStyle: (['chalkboard', 'white', 'dot', 'grid', 'lined', 'oxy'].includes(p.paperStyle as string)
+      ? p.paperStyle
+      : 'white') as PaperStyle,
+    elements: Array.isArray(p.elements) ? p.elements : [],
+  }));
+
+  return {
+    id: `lesson_${stamp}_${Math.random().toString(36).slice(2, 6)}`,
+    title: (typeof sourceLesson.title === 'string' && sourceLesson.title.trim()) || fallbackTitle,
+    updatedAt: stamp,
+    pages: newPages,
+    activePageId: newPages[0].id,
+  };
 }
 
 const patternCache = new Map<string, CanvasPattern | null>();
@@ -180,7 +271,6 @@ export function drawPaperBackground(
     ctx.fillRect(0, 0, width, height);
   }
 
-  // Optional left notebook margin line for lined paper
   if (style === 'lined') {
     ctx.save();
     ctx.strokeStyle = 'rgba(244, 63, 94, 0.35)';
@@ -192,7 +282,6 @@ export function drawPaperBackground(
     ctx.restore();
   }
 
-  // Optional centered Oxy axes for Cartesian graphing style
   if (style === 'oxy') {
     const cx = Math.round(width / 2);
     const cy = Math.round(height / 2);
@@ -219,12 +308,12 @@ export function drawPaperBackground(
  */
 export function strokeSmoothQuadraticPath(
   ctx: CanvasRenderingContext2D,
-  pts: { x: number; y: number }[]
+  pts: InkPoint[]
 ) {
   if (pts.length === 0) return;
   if (pts.length === 1) {
     ctx.beginPath();
-    ctx.arc(pts[0].x, pts[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
+    ctx.arc(pts[0].x, pts[0].y, Math.max(1, ctx.lineWidth / 2), 0, Math.PI * 2);
     ctx.fill();
     return;
   }
@@ -238,6 +327,160 @@ export function strokeSmoothQuadraticPath(
   const last = pts[pts.length - 1];
   ctx.lineTo(last.x, last.y);
   ctx.stroke();
+}
+
+/**
+ * Flexible ink stroke renderer supporting ballpoint, fountain (pressure/velocity),
+ * chalk texture, and translucent highlighter.
+ */
+export function renderFlexibleInkStroke(
+  ctx: CanvasRenderingContext2D,
+  pts: InkPoint[],
+  baseWidth: number,
+  preset: PenPreset = 'ballpoint',
+  color: string,
+  isDashed: boolean
+) {
+  if (pts.length === 0) return;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.setLineDash(isDashed ? [8, 6] : []);
+
+  if (preset === 'highlighter') {
+    ctx.globalAlpha = Math.min(ctx.globalAlpha, 0.34);
+    ctx.lineWidth = baseWidth * 3.4;
+    strokeSmoothQuadraticPath(ctx, pts);
+    return;
+  }
+
+  if (preset === 'chalk') {
+    ctx.globalAlpha = ctx.globalAlpha * 0.88;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 1.6;
+    ctx.lineWidth = baseWidth * 1.15;
+    strokeSmoothQuadraticPath(ctx, pts);
+    ctx.shadowBlur = 0;
+    return;
+  }
+
+  if (preset === 'fountain' && pts.length >= 3 && !isDashed) {
+    // Expressive calligraphy strokes: thin on fast sweeps, thick on slow turns/pressure
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const pressure = b.p ?? Math.max(0.5, Math.min(1.42, 1.32 - dist / 26));
+      ctx.lineWidth = Math.max(1, baseWidth * pressure);
+      ctx.beginPath();
+      if (i >= 2) {
+        const prev = pts[i - 2];
+        const m1x = (prev.x + a.x) * 0.5;
+        const m1y = (prev.y + a.y) * 0.5;
+        const m2x = (a.x + b.x) * 0.5;
+        const m2y = (a.y + b.y) * 0.5;
+        ctx.moveTo(m1x, m1y);
+        ctx.quadraticCurveTo(a.x, a.y, m2x, m2y);
+      } else {
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.stroke();
+    }
+    return;
+  }
+
+  ctx.lineWidth = baseWidth;
+  strokeSmoothQuadraticPath(ctx, pts);
+}
+
+/**
+ * Draw arrow head cleanly at segment end `(p1 -> p2)`.
+ */
+export function drawArrowHead(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  size = 12
+) {
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - size * Math.cos(angle - Math.PI / 6), y2 - size * Math.sin(angle - Math.PI / 6));
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - size * Math.cos(angle + Math.PI / 6), y2 - size * Math.sin(angle + Math.PI / 6));
+  ctx.stroke();
+}
+
+function pointToSegmentDist(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/**
+ * Accurate segment-aware hit testing so erasing or selecting touches any part of a stroke or shape.
+ */
+export function hitTestElement(elem: WhiteboardElement, x: number, y: number, radius = 16): boolean {
+  if (elem.points.length === 0) return false;
+  if (elem.type === 'image') {
+    const p = elem.points[0];
+    const w = elem.imageWidth || 300;
+    const h = elem.imageHeight || 200;
+    return x >= p.x && x <= p.x + w && y >= p.y && y <= p.y + h;
+  }
+  if (elem.type === 'text') {
+    const p = elem.points[0];
+    const textW = Math.max(60, (elem.text?.length || 4) * ((elem.fontSize || 17) * 0.55));
+    const textH = (elem.text?.split('\n').length || 1) * ((elem.fontSize || 17) + 6);
+    return x >= p.x - 10 && x <= p.x + textW + 10 && y >= p.y - (elem.fontSize || 17) - 6 && y <= p.y + textH;
+  }
+  if (elem.type === 'rect' && elem.points.length >= 2) {
+    const [a, b] = elem.points;
+    const x1 = Math.min(a.x, b.x), x2 = Math.max(a.x, b.x);
+    const y1 = Math.min(a.y, b.y), y2 = Math.max(a.y, b.y);
+    return (
+      pointToSegmentDist(x, y, x1, y1, x2, y1) <= radius ||
+      pointToSegmentDist(x, y, x2, y1, x2, y2) <= radius ||
+      pointToSegmentDist(x, y, x2, y2, x1, y2) <= radius ||
+      pointToSegmentDist(x, y, x1, y2, x1, y1) <= radius
+    );
+  }
+  if (elem.type === 'circle' && elem.points.length >= 2) {
+    const [c, e] = elem.points;
+    const r = Math.hypot(e.x - c.x, e.y - c.y);
+    return Math.abs(Math.hypot(x - c.x, y - c.y) - r) <= radius;
+  }
+  if (elem.type === 'plane' && elem.points.length >= 3) {
+    for (let i = 0; i < elem.points.length; i++) {
+      const a = elem.points[i];
+      const b = elem.points[(i + 1) % elem.points.length];
+      if (pointToSegmentDist(x, y, a.x, a.y, b.x, b.y) <= radius) return true;
+    }
+    return false;
+  }
+  if (elem.points.length === 1) {
+    return Math.hypot(x - elem.points[0].x, y - elem.points[0].y) <= radius;
+  }
+  for (let i = 1; i < elem.points.length; i++) {
+    const a = elem.points[i - 1];
+    const b = elem.points[i];
+    if (pointToSegmentDist(x, y, a.x, a.y, b.x, b.y) <= radius + elem.lineWidth * 0.5) return true;
+  }
+  return false;
+}
+
+export function translateElement(elem: WhiteboardElement, dx: number, dy: number): WhiteboardElement {
+  return {
+    ...elem,
+    points: elem.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy })),
+  };
 }
 
 export function getDefaultInkForPaper(style: PaperStyle): string {
