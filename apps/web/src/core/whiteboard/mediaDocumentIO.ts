@@ -15,6 +15,8 @@ import {
   drawArrowHead,
   drawPaperBackground,
   renderFlexibleInkStroke,
+  getElementBounds,
+  getGroupBounds,
 } from './notebookEngine';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -162,8 +164,9 @@ export function renderElementsToContext(
   elements: WhiteboardElement[],
   imageCache: Map<string, HTMLImageElement>,
   onAsyncImageLoaded?: () => void,
-  selectedId?: string | null
+  selectedIds: string[] = []
 ) {
+  const selectedSet = new Set(selectedIds);
   elements.forEach((elem) => {
     ctx.save();
     if (elem.opacity !== undefined) ctx.globalAlpha = elem.opacity;
@@ -187,7 +190,7 @@ export function renderElementsToContext(
         ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
         ctx.fillRect(p.x, p.y, w, h);
       }
-      if (selectedId === elem.id) {
+      if (selectedSet.has(elem.id)) {
         ctx.strokeStyle = '#0ea5e9';
         ctx.lineWidth = 2;
         ctx.setLineDash([6, 4]);
@@ -277,22 +280,30 @@ export function renderElementsToContext(
       });
     }
 
-    if (selectedId === elem.id && elem.points.length > 0) {
-      const xs = elem.points.map((p) => p.x);
-      const ys = elem.points.map((p) => p.y);
+    if (selectedSet.has(elem.id) && elem.points.length > 0) {
+      const b = getElementBounds(elem);
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([5, 4]);
-      ctx.strokeRect(
-        Math.min(...xs) - 8,
-        Math.min(...ys) - 8,
-        Math.max(24, Math.max(...xs) - Math.min(...xs) + 16),
-        Math.max(24, Math.max(...ys) - Math.min(...ys) + 16)
-      );
+      ctx.strokeRect(b.minX - 6, b.minY - 6, Math.max(20, b.width + 12), Math.max(20, b.height + 12));
     }
 
     ctx.restore();
   });
+
+  if (selectedIds.length > 1) {
+    const groupBox = getGroupBounds(elements.filter((el) => selectedSet.has(el.id)));
+    if (groupBox) {
+      ctx.save();
+      ctx.strokeStyle = '#0ea5e9';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([7, 4]);
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.05)';
+      ctx.fillRect(groupBox.minX - 10, groupBox.minY - 10, groupBox.width + 20, groupBox.height + 20);
+      ctx.strokeRect(groupBox.minX - 10, groupBox.minY - 10, groupBox.width + 20, groupBox.height + 20);
+      ctx.restore();
+    }
+  }
 }
 
 async function ensureImagesLoaded(elements: WhiteboardElement[], imageCache: Map<string, HTMLImageElement>) {

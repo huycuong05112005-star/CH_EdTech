@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   X,
   Wand2,
+  Type,
 } from 'lucide-react';
 import { PenPreset } from '../../core/whiteboard/notebookEngine';
 
@@ -132,6 +133,19 @@ export const ProfessionalToolRail: React.FC<ProfessionalToolRailProps> = ({
         title="Tẩy nét vẽ / Xóa phần tử (E) - Nhấp hoặc kéo quét để tẩy"
       >
         <Eraser className="w-4 h-4" />
+      </button>
+
+      {/* 3b. TEXT TOOL */}
+      <button
+        onClick={() => setTool('text')}
+        className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all ${
+          activeTool === 'text'
+            ? 'bg-primary-600 text-white shadow-sm'
+            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+        }`}
+        title="Viết chữ / Công thức (T) - Nhấp đúp chữ để sửa, dùng Trỏ chuột (V) kéo khoanh để di chuyển"
+      >
+        <Type className="w-4 h-4" />
       </button>
 
       <div className="w-6 h-px bg-slate-200 dark:bg-slate-800 my-1" />

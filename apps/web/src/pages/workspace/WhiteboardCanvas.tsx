@@ -42,6 +42,9 @@ import {
   Lock,
   Unlock,
   Palette,
+  Hand,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { useDrawingStore } from '../../store/drawingStore';
@@ -70,6 +73,9 @@ import {
   parseChNoteFile,
   hitTestElement,
   translateElement,
+  getGroupBounds,
+  marqueeIntersectsElement,
+  scaleElementFromCenter,
 } from '../../core/whiteboard/notebookEngine';
 import {
   importImageFile,
@@ -280,7 +286,7 @@ export const WhiteboardCanvas: React.FC = () => {
   const { setMode, setActive3DPreset } = useWorkspaceStore();
 
   const [tool, setTool] = useState<
-    'select' | 'pen' | 'highlighter' | 'line' | 'arrow' | 'plane' | 'rect' | 'circle' | 'eraser' | 'text' | 'laser'
+    'select' | 'hand' | 'pen' | 'highlighter' | 'line' | 'arrow' | 'plane' | 'rect' | 'circle' | 'eraser' | 'text' | 'laser'
   >('pen');
   const [penPreset, setPenPreset] = useState<PenPreset>('ballpoint');
   const [color, setColor] = useState<string>('#ffffff');
@@ -288,7 +294,9 @@ export const WhiteboardCanvas: React.FC = () => {
   const [inkOpacity, setInkOpacity] = useState<number>(1);
   const [isDashed, setIsDashed] = useState<boolean>(false);
   const [autoSnap, setAutoSnap] = useState<boolean>(true);
-  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState<number>(1);
 
   // Clean Popover & Menu states (only one open at a time)
   const [isStampsMenuOpen, setIsStampsMenuOpen] = useState<boolean>(false);
@@ -303,7 +311,8 @@ export const WhiteboardCanvas: React.FC = () => {
   const [autoRotateInline, setAutoRotateInline] = useState<boolean>(false);
   const [is3DModalOpen, setIs3DModalOpen] = useState<boolean>(false);
   const [selected3DPreset, setSelected3DPreset] = useState<string>('prism');
-  const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null);
+  const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string; editingId?: string } | null>(null);
+  const [spaceHeld, setSpaceHeld] = useState<boolean>(false);
   const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState<string>('');
   const [lessonSearch, setLessonSearch] = useState<string>('');
@@ -363,11 +372,28 @@ export const WhiteboardCanvas: React.FC = () => {
   const [redoStack, setRedoStack] = useState<WhiteboardElement[][]>([]);
 
   const isDrawingRef = useRef(false);
+  const dragActionRef = useRef<'none' | 'pan' | 'move_group' | 'marquee' | 'draw' | 'erase' | 'laser' | 'shape'>('none');
   const currentPointsRef = useRef<InkPoint[]>([]);
   const startPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const dragLastPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragLastClientRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const marqueeBoxRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const laserTrailRef = useRef<{ x: number; y: number; t: number }[]>([]);
+  const textOpenedAtRef = useRef<number>(0);
+
+  const screenToWorld = useCallback(
+    (clientX: number, clientY: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return { x: 0, y: 0 };
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (clientX - rect.left - pan.x) / zoom,
+        y: (clientY - rect.top - pan.y) / zoom,
+      };
+    },
+    [pan, zoom]
+  );
 
   const colors = [
     { hex: '#ffffff', name: 'Trắng phấn' },
@@ -456,7 +482,7 @@ export const WhiteboardCanvas: React.FC = () => {
             };
             commitToHistory();
             setElements((prev) => [...prev, imgElem]);
-            setSelectedElementId(imgElem.id);
+            setSelectedIds([imgElem.id]);
             notifyBoard(`Đã chèn ảnh "${file.name}" lên trang hiện tại.`);
           } else {
             notifyBoard(`Không hỗ trợ định dạng "${file.name}". Dùng .chnote, .pdf hoặc ảnh.`);
@@ -519,25 +545,46 @@ export const WhiteboardCanvas: React.FC = () => {
     return () => window.removeEventListener('ch-insert-math-text', onInsertMath);
   }, [elements.length, paperStyle, setElements]);
 
-  // Fast single-key writing & geometry shortcuts
+  // Fast single-key writing & geometry shortcuts + Space-Pan + Ctrl+D Duplicate
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || (e.target as HTMLElement)?.isContentEditable) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setSpaceHeld(true);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         exportLessonToChNote(activeLesson);
         notifyBoard(`Đã lưu bài "${activeLesson.title}.chnote" về máy.`);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selectedIds.length > 0) {
+        e.preventDefault();
+        commitToHistory();
+        const selSet = new Set(selectedIds);
+        const dupes = elements
+          .filter((el) => selSet.has(el.id))
+          .map((el) => ({
+            ...translateElement(el, 24, 24),
+            id: `${el.id}_dup_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          }));
+        setElements((prev) => [...prev, ...dupes]);
+        setSelectedIds(dupes.map((d) => d.id));
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo(); else handleUndo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedElementId) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length > 0) {
+        e.preventDefault();
+        const delSet = new Set(selectedIds);
         commitToHistory();
-        setElements((prev) => prev.filter((el) => el.id !== selectedElementId));
-        setSelectedElementId(null);
+        setElements((prev) => prev.filter((el) => !delSet.has(el.id)));
+        setSelectedIds([]);
+      } else if (e.key === 'Escape') {
+        setSelectedIds([]);
       } else if (e.key === 'v' || e.key === 'V') setTool('select');
       else if (e.key === 'p' || e.key === 'P') setTool('pen');
       else if (e.key === 'h' || e.key === 'H') setTool('highlighter');
@@ -555,15 +602,24 @@ export const WhiteboardCanvas: React.FC = () => {
       else if (e.key === 'PageDown') switchRelativePage(1);
       else if (e.key === 'PageUp') switchRelativePage(-1);
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   });
 
   // Multi-lesson & multi-page actions
   const switchPage = (pageId: string) => {
     setUndoStack([]);
     setRedoStack([]);
-    setSelectedElementId(null);
+    setSelectedIds([]);
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
     setNotebook((prev) => ({
       ...prev,
       lessons: prev.lessons.map((l) => (l.id === prev.activeLessonId ? { ...l, activePageId: pageId } : l)),
@@ -592,7 +648,9 @@ export const WhiteboardCanvas: React.FC = () => {
 
     setUndoStack([]);
     setRedoStack([]);
-    setSelectedElementId(null);
+    setSelectedIds([]);
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
     setNotebook((prev) => ({
       ...prev,
       lessons: prev.lessons.map((l) =>
@@ -618,7 +676,9 @@ export const WhiteboardCanvas: React.FC = () => {
     const newLesson = createDefaultLesson(`Bài ${notebook.lessons.length + 1}: Bài giảng mới`, paperStyle);
     setUndoStack([]);
     setRedoStack([]);
-    setSelectedElementId(null);
+    setSelectedIds([]);
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
     setNotebook((prev) => ({
       lessons: [...prev.lessons, newLesson],
       activeLessonId: newLesson.id,
@@ -628,7 +688,9 @@ export const WhiteboardCanvas: React.FC = () => {
   const selectLesson = (lessonId: string) => {
     setUndoStack([]);
     setRedoStack([]);
-    setSelectedElementId(null);
+    setSelectedIds([]);
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
     setNotebook((prev) => ({ ...prev, activeLessonId: lessonId }));
   };
 
@@ -688,7 +750,7 @@ export const WhiteboardCanvas: React.FC = () => {
     }));
   };
 
-  // Redraw committed layer only (paper pattern cached in O(1) GPU blit!)
+  // Redraw committed layer only with infinite Pan & Zoom transforms
   const redrawCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -700,15 +762,20 @@ export const WhiteboardCanvas: React.FC = () => {
     const dpr = window.devicePixelRatio || 1;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawPaperBackground(ctx, width, height, paperStyle, activePage.boardColor);
+    drawPaperBackground(ctx, width, height, paperStyle, activePage.boardColor, pan.x, pan.y, zoom);
+
+    ctx.save();
+    ctx.translate(pan.x, pan.y);
+    ctx.scale(zoom, zoom);
     renderElementsToContext(
       ctx,
       elements,
       imageCacheRef.current,
       () => redrawCanvas(),
-      tool === 'select' ? selectedElementId : null
+      selectedIds
     );
-  }, [activePage.boardColor, elements, paperStyle, selectedElementId, tool]);
+    ctx.restore();
+  }, [activePage.boardColor, elements, pan.x, pan.y, paperStyle, selectedIds, zoom]);
 
   // Resize both committed & active overlay canvases cleanly
   useEffect(() => {
@@ -738,7 +805,7 @@ export const WhiteboardCanvas: React.FC = () => {
     };
   }, [redrawCanvas]);
 
-  // Fading Laser Pointer + Active Stroke Overlay
+  // Fading Laser Pointer + Active Stroke + Marquee Box Selection Overlay
   const renderOverlayFrame = useCallback(
     (curPt?: { x: number; y: number }) => {
       const overlay = overlayCanvasRef.current;
@@ -751,6 +818,10 @@ export const WhiteboardCanvas: React.FC = () => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
+      ctx.save();
+      ctx.translate(pan.x, pan.y);
+      ctx.scale(zoom, zoom);
+
       const now = Date.now();
       laserTrailRef.current = laserTrailRef.current.filter((p) => now - p.t < 900);
       if (laserTrailRef.current.length > 1) {
@@ -760,7 +831,7 @@ export const WhiteboardCanvas: React.FC = () => {
           const p1 = laserTrailRef.current[i];
           const alpha = Math.max(0, 1 - (now - p1.t) / 900);
           ctx.strokeStyle = `rgba(244, 63, 94, ${alpha})`;
-          ctx.lineWidth = 5 * alpha + 1;
+          ctx.lineWidth = (5 * alpha + 1) / zoom;
           ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y);
@@ -770,12 +841,33 @@ export const WhiteboardCanvas: React.FC = () => {
         const tip = laserTrailRef.current[laserTrailRef.current.length - 1];
         ctx.fillStyle = '#fb7185';
         ctx.beginPath();
-        ctx.arc(tip.x, tip.y, 6, 0, Math.PI * 2);
+        ctx.arc(tip.x, tip.y, 6 / zoom, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
 
-      if (!isDrawingRef.current || tool === 'select') return;
+      if (dragActionRef.current === 'marquee' && marqueeBoxRef.current) {
+        const mb = marqueeBoxRef.current;
+        const rx = Math.min(mb.x1, mb.x2);
+        const ry = Math.min(mb.y1, mb.y2);
+        const rw = Math.abs(mb.x2 - mb.x1);
+        const rh = Math.abs(mb.y2 - mb.y1);
+        ctx.save();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.5 / zoom;
+        ctx.setLineDash([6 / zoom, 4 / zoom]);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.restore();
+        ctx.restore();
+        return;
+      }
+
+      if (!isDrawingRef.current || dragActionRef.current === 'move_group' || dragActionRef.current === 'pan') {
+        ctx.restore();
+        return;
+      }
 
       ctx.save();
       ctx.globalAlpha = inkOpacity;
@@ -829,8 +921,9 @@ export const WhiteboardCanvas: React.FC = () => {
         }
       }
       ctx.restore();
+      ctx.restore();
     },
-    [color, inkOpacity, isDashed, lineWidth, penPreset, tool]
+    [color, inkOpacity, isDashed, lineWidth, pan.x, pan.y, penPreset, tool, zoom]
   );
 
   useEffect(() => {
@@ -868,7 +961,14 @@ export const WhiteboardCanvas: React.FC = () => {
   const commitTextDraft = () => {
     if (!textDraft) return;
     const trimmed = textDraft.value.trim();
-    if (trimmed) {
+    if (textDraft.editingId) {
+      if (trimmed) {
+        commitToHistory();
+        setElements((prev) =>
+          prev.map((el) => (el.id === textDraft.editingId ? { ...el, text: trimmed } : el))
+        );
+      }
+    } else if (trimmed) {
       commitToHistory();
       setElements((prev) => [
         ...prev,
@@ -889,34 +989,88 @@ export const WhiteboardCanvas: React.FC = () => {
 
   const eraseAt = (x: number, y: number) => {
     setElements((prev) =>
-      prev.filter((el) => el.locked || !hitTestElement(el, x, y, 16))
+      prev.filter((el) => el.locked || !hitTestElement(el, x, y, 16 / zoom))
     );
   };
 
-  // High-frequency Pointer interactions (Stylus Pressure + Touch + Mouse + Coalesced Events)
+  // High-frequency Pointer interactions (Pan, Zoom, Marquee Select, Group Move, Stylus Ink)
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     closeMenus();
     setShowPenPopover(false);
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const { x, y } = screenToWorld(e.clientX, e.clientY);
+
+    if (tool === 'hand' || spaceHeld || e.button === 1 || e.button === 2 || e.altKey) {
+      canvas.setPointerCapture?.(e.pointerId);
+      isDrawingRef.current = true;
+      dragActionRef.current = 'pan';
+      dragLastClientRef.current = { x: e.clientX, y: e.clientY };
+      return;
+    }
 
     if (tool === 'select') {
-      const hit = [...elements].reverse().find((el) => hitTestElement(el, x, y, 14));
-      setSelectedElementId(hit ? hit.id : null);
-      if (hit && !hit.locked) {
-        commitToHistory();
-        isDrawingRef.current = true;
-        dragLastPosRef.current = { x, y };
-        canvas.setPointerCapture?.(e.pointerId);
+      canvas.setPointerCapture?.(e.pointerId);
+      isDrawingRef.current = true;
+      const selSet = new Set(selectedIds);
+      const selectedElems = elements.filter((el) => selSet.has(el.id));
+      const groupBox = getGroupBounds(selectedElems);
+      const insideGroupBox =
+        groupBox &&
+        x >= groupBox.minX - 10 &&
+        x <= groupBox.maxX + 10 &&
+        y >= groupBox.minY - 10 &&
+        y <= groupBox.maxY + 10;
+
+      const hit = [...elements].reverse().find((el) => hitTestElement(el, x, y, 14 / zoom));
+
+      if (hit && selSet.has(hit.id)) {
+        if (e.shiftKey) {
+          setSelectedIds((prev) => prev.filter((id) => id !== hit.id));
+          isDrawingRef.current = false;
+          dragActionRef.current = 'none';
+          return;
+        }
+        if (!hit.locked) {
+          commitToHistory();
+          dragActionRef.current = 'move_group';
+          dragLastPosRef.current = { x, y };
+        }
+        return;
       }
+
+      if (insideGroupBox && selectedElems.some((el) => !el.locked)) {
+        commitToHistory();
+        dragActionRef.current = 'move_group';
+        dragLastPosRef.current = { x, y };
+        return;
+      }
+
+      if (hit) {
+        const nextIds = e.shiftKey ? [...selectedIds, hit.id] : [hit.id];
+        setSelectedIds(nextIds);
+        if (!hit.locked) {
+          commitToHistory();
+          dragActionRef.current = 'move_group';
+          dragLastPosRef.current = { x, y };
+        } else {
+          isDrawingRef.current = false;
+          dragActionRef.current = 'none';
+        }
+        return;
+      }
+
+      if (!e.shiftKey) setSelectedIds([]);
+      dragActionRef.current = 'marquee';
+      marqueeBoxRef.current = { x1: x, y1: y, x2: x, y2: y };
+      renderOverlayFrame();
       return;
     }
 
     if (tool === 'text') {
+      e.preventDefault();
       if (textDraft) commitTextDraft();
+      textOpenedAtRef.current = Date.now();
       setTextDraft({ x, y, value: '' });
       return;
     }
@@ -928,31 +1082,50 @@ export const WhiteboardCanvas: React.FC = () => {
     currentPointsRef.current = [{ x, y, p: pressure }];
 
     if (tool === 'laser') {
+      dragActionRef.current = 'laser';
       laserTrailRef.current.push({ x, y, t: Date.now() });
       renderOverlayFrame({ x, y });
       return;
     }
 
     if (tool === 'eraser') {
+      dragActionRef.current = 'erase';
       commitToHistory();
       eraseAt(x, y);
+      return;
     }
+
+    dragActionRef.current = tool === 'pen' || tool === 'highlighter' ? 'draw' : 'shape';
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
 
-    if (tool === 'select') {
-      if (!isDrawingRef.current || !selectedElementId) return;
+    if (dragActionRef.current === 'pan' && isDrawingRef.current) {
+      const dx = e.clientX - dragLastClientRef.current.x;
+      const dy = e.clientY - dragLastClientRef.current.y;
+      dragLastClientRef.current = { x: e.clientX, y: e.clientY };
+      setPan((p) => ({ x: p.x + dx, y: p.y + dy }));
+      return;
+    }
+
+    const { x, y } = screenToWorld(e.clientX, e.clientY);
+
+    if (dragActionRef.current === 'marquee' && isDrawingRef.current && marqueeBoxRef.current) {
+      marqueeBoxRef.current.x2 = x;
+      marqueeBoxRef.current.y2 = y;
+      renderOverlayFrame();
+      return;
+    }
+
+    if (dragActionRef.current === 'move_group' && isDrawingRef.current && selectedIds.length > 0) {
       const dx = x - dragLastPosRef.current.x;
       const dy = y - dragLastPosRef.current.y;
       dragLastPosRef.current = { x, y };
+      const selSet = new Set(selectedIds);
       setElements((prev) =>
-        prev.map((el) => (el.id === selectedElementId ? translateElement(el, dx, dy) : el))
+        prev.map((el) => (selSet.has(el.id) && !el.locked ? translateElement(el, dx, dy) : el))
       );
       return;
     }
@@ -977,8 +1150,9 @@ export const WhiteboardCanvas: React.FC = () => {
       const coalesced = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : null;
       if (coalesced && coalesced.length > 0) {
         for (const ce of coalesced) {
+          const wp = screenToWorld(ce.clientX, ce.clientY);
           const cp = ce.pointerType === 'pen' && ce.pressure > 0 ? Math.max(0.4, Math.min(1.5, ce.pressure * 1.6)) : undefined;
-          currentPointsRef.current.push({ x: ce.clientX - rect.left, y: ce.clientY - rect.top, p: cp });
+          currentPointsRef.current.push({ x: wp.x, y: wp.y, p: cp });
         }
       } else {
         const pressure = e.pointerType === 'pen' && e.pressure > 0 ? Math.max(0.4, Math.min(1.5, e.pressure * 1.6)) : undefined;
@@ -1016,13 +1190,8 @@ export const WhiteboardCanvas: React.FC = () => {
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
 
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const sx = startPosRef.current.x;
-    const sy = startPosRef.current.y;
+    const action = dragActionRef.current;
+    dragActionRef.current = 'none';
 
     const overlay = overlayCanvasRef.current;
     if (overlay) {
@@ -1030,7 +1199,29 @@ export const WhiteboardCanvas: React.FC = () => {
       octx?.clearRect(0, 0, overlay.width, overlay.height);
     }
 
-    if (tool === 'select' || tool === 'eraser' || tool === 'laser' || tool === 'text') return;
+    if (action === 'marquee' && marqueeBoxRef.current) {
+      const mb = marqueeBoxRef.current;
+      marqueeBoxRef.current = null;
+      const box = {
+        minX: Math.min(mb.x1, mb.x2),
+        minY: Math.min(mb.y1, mb.y2),
+        maxX: Math.max(mb.x1, mb.x2),
+        maxY: Math.max(mb.y1, mb.y2),
+      };
+      if (box.maxX - box.minX > 4 || box.maxY - box.minY > 4) {
+        const matched = elements
+          .filter((el) => marqueeIntersectsElement(el, box))
+          .map((el) => el.id);
+        setSelectedIds((prev) => (e.shiftKey ? Array.from(new Set([...prev, ...matched])) : matched));
+      }
+      return;
+    }
+
+    if (action === 'pan' || action === 'move_group' || tool === 'select' || tool === 'hand' || tool === 'eraser' || tool === 'laser' || tool === 'text') return;
+
+    const { x, y } = screenToWorld(e.clientX, e.clientY);
+    const sx = startPosRef.current.x;
+    const sy = startPosRef.current.y;
 
     commitToHistory();
 
@@ -1698,10 +1889,61 @@ export const WhiteboardCanvas: React.FC = () => {
   };
 
   const activePageIdx = activeLesson.pages.findIndex((p) => p.id === activePage.id);
-  const selectedElement = useMemo(
-    () => elements.find((el) => el.id === selectedElementId) || null,
-    [elements, selectedElementId]
-  );
+  const selectedElements = useMemo(() => {
+    const selSet = new Set(selectedIds);
+    return elements.filter((el) => selSet.has(el.id));
+  }, [elements, selectedIds]);
+  const selectedSingleImage = selectedElements.length === 1 && selectedElements[0].type === 'image' ? selectedElements[0] : null;
+
+  const scaleSelectedGroup = (factor: number) => {
+    if (selectedElements.length === 0) return;
+    const gb = getGroupBounds(selectedElements);
+    if (!gb) return;
+    const cx = (gb.minX + gb.maxX) * 0.5;
+    const cy = (gb.minY + gb.maxY) * 0.5;
+    const selSet = new Set(selectedIds);
+    commitToHistory();
+    setElements((prev) =>
+      prev.map((el) => (selSet.has(el.id) && !el.locked ? scaleElementFromCenter(el, factor, cx, cy) : el))
+    );
+  };
+
+  const recolorSelectedGroup = (newColor: string) => {
+    const selSet = new Set(selectedIds);
+    commitToHistory();
+    setElements((prev) =>
+      prev.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, color: newColor } : el))
+    );
+  };
+
+  const handleWheelZoom = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    const nextZoom = Math.max(0.25, Math.min(3.0, zoom * factor));
+    setPan({
+      x: mx - (mx - pan.x) * (nextZoom / zoom),
+      y: my - (my - pan.y) * (nextZoom / zoom),
+    });
+    setZoom(nextZoom);
+  };
+
+  const handleCanvasDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const { x, y } = screenToWorld(e.clientX, e.clientY);
+    const hitText = [...elements].reverse().find((el) => el.type === 'text' && hitTestElement(el, x, y, 14 / zoom));
+    if (hitText) {
+      setTextDraft({
+        x: hitText.points[0].x,
+        y: hitText.points[0].y - 18,
+        value: hitText.text || '',
+        editingId: hitText.id,
+      });
+    }
+  };
 
   const filteredLessons = useMemo(() => {
     const q = lessonSearch.trim().toLowerCase();
@@ -1724,7 +1966,8 @@ export const WhiteboardCanvas: React.FC = () => {
     icon: React.ComponentType<{ className?: string }>;
     group: 1 | 2;
   }[] = [
-    { id: 'select', label: 'Chọn & Di chuyển nét/ảnh', shortcut: 'V', icon: MousePointer2, group: 1 },
+    { id: 'select', label: 'Khoanh chọn & Di chuyển văn bản/hình', shortcut: 'V', icon: MousePointer2, group: 1 },
+    { id: 'hand', label: 'Bàn tay trượt bảng tự do', shortcut: 'Space', icon: Hand, group: 1 },
     { id: 'pen', label: 'Bút viết linh hoạt', shortcut: 'P', icon: PenTool, group: 1 },
     { id: 'highlighter', label: 'Bút dạ quang', shortcut: 'H', icon: Highlighter, group: 1 },
     { id: 'eraser', label: 'Tẩy nét viết', shortcut: 'E', icon: Eraser, group: 1 },
@@ -2289,7 +2532,7 @@ export const WhiteboardCanvas: React.FC = () => {
                     setShowPenPopover((v) => !v);
                   } else {
                     setTool(item.id);
-                    if (item.id !== 'select') setSelectedElementId(null);
+                    if (item.id !== 'select') setSelectedIds([]);
                   }
                 }}
                 className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all relative ${
@@ -2318,7 +2561,7 @@ export const WhiteboardCanvas: React.FC = () => {
                 key={item.id}
                 onClick={() => {
                   setTool(item.id);
-                  setSelectedElementId(null);
+                  setSelectedIds([]);
                 }}
                 className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all ${
                   active
@@ -2510,12 +2753,19 @@ export const WhiteboardCanvas: React.FC = () => {
       <canvas
         ref={canvasRef}
         className={`w-full h-full touch-none block ${
-          tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
+          tool === 'hand' || spaceHeld
+            ? 'cursor-grab active:cursor-grabbing'
+            : tool === 'select'
+            ? 'cursor-default'
+            : 'cursor-crosshair'
         }`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onDoubleClick={handleCanvasDoubleClick}
+        onWheel={handleWheelZoom}
+        onContextMenu={(e) => e.preventDefault()}
       />
       <canvas
         ref={overlayCanvasRef}
@@ -2531,30 +2781,74 @@ export const WhiteboardCanvas: React.FC = () => {
         </div>
       )}
 
-      {/* Selected Element Quick Action Pill */}
-      {tool === 'select' && selectedElement && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-sky-500/60 shadow-xl text-xs text-slate-100">
-          <span className="text-slate-300 font-medium">
-            {selectedElement.type === 'image' ? 'Ảnh / Trang tài liệu' : 'Đối tượng đã chọn'}
+      {/* Multi-Select / Group Move / Scale / Recolor Quick Action Pill */}
+      {selectedElements.length > 0 && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-sky-500/60 shadow-xl text-xs text-slate-100">
+          <span className="text-sky-300 font-bold">
+            Đã chọn {selectedElements.length}
           </span>
-          {selectedElement.type === 'image' && (
+          <div className="h-3.5 w-px bg-slate-700" />
+          <button
+            onClick={() => scaleSelectedGroup(0.88)}
+            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
+            title="Thu nhỏ nhóm đang chọn"
+          >
+            A-
+          </button>
+          <button
+            onClick={() => scaleSelectedGroup(1.14)}
+            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
+            title="Phóng to nhóm đang chọn"
+          >
+            A+
+          </button>
+          <button
+            onClick={() => {
+              commitToHistory();
+              const selSet = new Set(selectedIds);
+              const dupes = elements
+                .filter((el) => selSet.has(el.id))
+                .map((el) => ({
+                  ...translateElement(el, 24, 24),
+                  id: `${el.id}_dup_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                }));
+              setElements((prev) => [...prev, ...dupes]);
+              setSelectedIds(dupes.map((d) => d.id));
+            }}
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold flex items-center gap-1"
+            title="Nhân bản (Ctrl+D)"
+          >
+            <Copy className="w-3 h-3" />
+            <span>Nhân bản</span>
+          </button>
+          {['#ffffff', '#fbbf24', '#38bdf8', '#f43f5e'].map((hex) => (
+            <button
+              key={hex}
+              onClick={() => recolorSelectedGroup(hex)}
+              style={{ backgroundColor: hex }}
+              className="w-3.5 h-3.5 rounded-full border border-slate-500 hover:scale-110"
+              title="Đổi màu nhóm đang chọn"
+            />
+          ))}
+          {selectedSingleImage && (
             <button
               onClick={() =>
                 setElements((prev) =>
-                  prev.map((el) => (el.id === selectedElement.id ? { ...el, locked: !el.locked } : el))
+                  prev.map((el) => (el.id === selectedSingleImage.id ? { ...el, locked: !el.locked } : el))
                 )
               }
               className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold flex items-center gap-1"
             >
-              {selectedElement.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-              <span>{selectedElement.locked ? 'Mở khóa kéo' : 'Khóa làm nền'}</span>
+              {selectedSingleImage.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+              <span>{selectedSingleImage.locked ? 'Mở khóa' : 'Khóa nền'}</span>
             </button>
           )}
           <button
             onClick={() => {
+              const delSet = new Set(selectedIds);
               commitToHistory();
-              setElements((prev) => prev.filter((el) => el.id !== selectedElement.id));
-              setSelectedElementId(null);
+              setElements((prev) => prev.filter((el) => !delSet.has(el.id)));
+              setSelectedIds([]);
             }}
             className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold"
           >
@@ -2570,7 +2864,13 @@ export const WhiteboardCanvas: React.FC = () => {
           rows={2}
           value={textDraft.value}
           onChange={(e) => setTextDraft({ ...textDraft, value: e.target.value })}
-          onBlur={commitTextDraft}
+          onBlur={(e) => {
+            if (Date.now() - textOpenedAtRef.current < 180) {
+              e.currentTarget.focus();
+              return;
+            }
+            commitTextDraft();
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
@@ -2581,9 +2881,11 @@ export const WhiteboardCanvas: React.FC = () => {
           }}
           placeholder="Nhập công thức / ghi chú (Enter xong)..."
           style={{
-            left: Math.max(12, textDraft.x),
-            top: Math.max(16, textDraft.y),
-            color: paperStyle === 'chalkboard' ? '#ffffff' : '#0f172a',
+            left: Math.max(12, textDraft.x * zoom + pan.x),
+            top: Math.max(16, textDraft.y * zoom + pan.y),
+            color: isDarkHexColor(activePage.boardColor || (paperStyle === 'chalkboard' ? '#0f172a' : '#ffffff'))
+              ? '#ffffff'
+              : '#0f172a',
           }}
           className="absolute z-30 min-w-[210px] max-w-sm px-2.5 py-1.5 rounded-lg border-2 border-sky-500 bg-slate-900/90 text-sm font-medium shadow-xl focus:outline-none backdrop-blur-xs"
         />
@@ -2624,6 +2926,34 @@ export const WhiteboardCanvas: React.FC = () => {
         >
           <Plus className="w-3 h-3" />
           <span>Trang mới</span>
+        </button>
+
+        <div className="h-4 w-px bg-slate-700 mx-0.5" />
+
+        {/* Zoom Controls for flexible board navigation */}
+        <button
+          onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100))}
+          className="p-1 rounded hover:bg-slate-700 text-slate-300"
+          title="Thu nhỏ bảng"
+        >
+          <ZoomOut className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={() => {
+            setZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[11px] font-bold"
+          title="Đặt lại tỷ lệ 100% & về tâm bảng"
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          onClick={() => setZoom((z) => Math.min(3.0, Math.round((z + 0.15) * 100) / 100))}
+          className="p-1 rounded hover:bg-slate-700 text-slate-300"
+          title="Phóng to bảng"
+        >
+          <ZoomIn className="w-3.5 h-3.5" />
         </button>
 
         <div className="h-4 w-px bg-slate-700 mx-0.5" />

@@ -293,56 +293,61 @@ export function drawPaperBackground(
   width: number,
   height: number,
   style: PaperStyle,
-  customBgColor?: string
+  customBgColor?: string,
+  panX = 0,
+  panY = 0,
+  zoom = 1
 ) {
   const bgHex = resolveBoardBgColor(style, customBgColor);
   const isDark = isDarkHexColor(bgHex);
 
-  if (style === 'white') {
-    ctx.fillStyle = bgHex;
-    ctx.fillRect(0, 0, width, height);
-    return;
-  }
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, width, height);
+
+  if (style === 'white') return;
+
+  const visLeft = -panX / zoom;
+  const visTop = -panY / zoom;
+  const visW = width / zoom;
+  const visH = height / zoom;
+
+  ctx.save();
+  ctx.translate(panX, panY);
+  ctx.scale(zoom, zoom);
 
   const pat = getPaperTilePattern(ctx, style, bgHex);
   if (pat) {
     ctx.fillStyle = pat;
-    ctx.fillRect(0, 0, width, height);
-  } else {
-    ctx.fillStyle = bgHex;
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(visLeft - 64, visTop - 64, visW + 128, visH + 128);
   }
 
   if (style === 'lined') {
-    ctx.save();
     ctx.strokeStyle = isDark ? 'rgba(251, 113, 133, 0.45)' : 'rgba(244, 63, 94, 0.35)';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.5 / zoom;
     ctx.beginPath();
-    ctx.moveTo(76, 0);
-    ctx.lineTo(76, height);
+    ctx.moveTo(76, visTop);
+    ctx.lineTo(76, visTop + visH);
     ctx.stroke();
-    ctx.restore();
   }
 
   if (style === 'oxy') {
     const cx = Math.round(width / 2);
     const cy = Math.round(height / 2);
-    ctx.save();
     ctx.strokeStyle = isDark ? 'rgba(226, 232, 240, 0.6)' : '#475569';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.5 / zoom;
     ctx.beginPath();
-    ctx.moveTo(0, cy);
-    ctx.lineTo(width, cy);
-    ctx.moveTo(cx, 0);
-    ctx.lineTo(cx, height);
+    ctx.moveTo(visLeft, cy);
+    ctx.lineTo(visLeft + visW, cy);
+    ctx.moveTo(cx, visTop);
+    ctx.lineTo(cx, visTop + visH);
     ctx.stroke();
     ctx.fillStyle = isDark ? '#e2e8f0' : '#334155';
-    ctx.font = 'bold 12px sans-serif';
-    ctx.fillText('O', cx - 14, cy + 16);
-    ctx.fillText('x', width - 18, cy - 8);
-    ctx.fillText('y', cx + 8, 18);
-    ctx.restore();
+    ctx.font = `bold ${Math.max(11, Math.round(12 / zoom))}px sans-serif`;
+    ctx.fillText('O', cx - 14 / zoom, cy + 16 / zoom);
+    ctx.fillText('x', visLeft + visW - 18 / zoom, cy - 8 / zoom);
+    ctx.fillText('y', cx + 8 / zoom, visTop + 18 / zoom);
   }
+  ctx.restore();
 }
 
 /**
@@ -518,11 +523,140 @@ export function hitTestElement(elem: WhiteboardElement, x: number, y: number, ra
   return false;
 }
 
+export interface ElementBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export function getElementBounds(elem: WhiteboardElement): ElementBounds {
+  if (elem.points.length === 0) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
+  }
+  if (elem.type === 'image') {
+    const p = elem.points[0];
+    const w = elem.imageWidth || 300;
+    const h = elem.imageHeight || 200;
+    return { minX: p.x, minY: p.y, maxX: p.x + w, maxY: p.y + h, width: w, height: h };
+  }
+  if (elem.type === 'text') {
+    const p = elem.points[0];
+    const fSize = elem.fontSize || 18;
+    const lines = (elem.text || '').split('\n');
+    const maxLen = Math.max(2, ...lines.map((l) => l.length));
+    const w = Math.max(48, maxLen * fSize * 0.58);
+    const h = lines.length * (fSize + 6);
+    return {
+      minX: p.x - 4,
+      minY: p.y - fSize,
+      maxX: p.x + w + 4,
+      maxY: p.y + h - fSize + 6,
+      width: w + 8,
+      height: h + 6,
+    };
+  }
+  if (elem.type === 'circle' && elem.points.length >= 2) {
+    const [c, e] = elem.points;
+    const r = Math.hypot(e.x - c.x, e.y - c.y);
+    return {
+      minX: c.x - r,
+      minY: c.y - r,
+      maxX: c.x + r,
+      maxY: c.y + r,
+      width: r * 2,
+      height: r * 2,
+    };
+  }
+  const xs = elem.points.map((p) => p.x);
+  const ys = elem.points.map((p) => p.y);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const maxX = Math.max(...xs);
+  const maxY = Math.max(...ys);
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(4, maxX - minX),
+    height: Math.max(4, maxY - minY),
+  };
+}
+
+export function getGroupBounds(elems: WhiteboardElement[]): ElementBounds | null {
+  if (elems.length === 0) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const el of elems) {
+    const b = getElementBounds(el);
+    if (b.minX < minX) minX = b.minX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(4, maxX - minX),
+    height: Math.max(4, maxY - minY),
+  };
+}
+
+export function marqueeIntersectsElement(
+  elem: WhiteboardElement,
+  box: { minX: number; minY: number; maxX: number; maxY: number }
+): boolean {
+  if (elem.locked) return false;
+  const b = getElementBounds(elem);
+  if (b.maxX < box.minX || b.minX > box.maxX || b.maxY < box.minY || b.minY > box.maxY) {
+    return false;
+  }
+  if (elem.type === 'freehand' || elem.type === 'highlighter') {
+    return elem.points.some(
+      (p) => p.x >= box.minX && p.x <= box.maxX && p.y >= box.minY && p.y <= box.maxY
+    );
+  }
+  return true;
+}
+
 export function translateElement(elem: WhiteboardElement, dx: number, dy: number): WhiteboardElement {
   return {
     ...elem,
     points: elem.points.map((pt) => ({ ...pt, x: pt.x + dx, y: pt.y + dy })),
   };
+}
+
+export function scaleElementFromCenter(
+  elem: WhiteboardElement,
+  factor: number,
+  cx: number,
+  cy: number
+): WhiteboardElement {
+  const scaledPts = elem.points.map((pt) => ({
+    ...pt,
+    x: cx + (pt.x - cx) * factor,
+    y: cy + (pt.y - cy) * factor,
+  }));
+  if (elem.type === 'text') {
+    return {
+      ...elem,
+      points: scaledPts,
+      fontSize: Math.max(10, Math.min(72, Math.round((elem.fontSize || 18) * factor))),
+    };
+  }
+  if (elem.type === 'image') {
+    return {
+      ...elem,
+      points: scaledPts,
+      imageWidth: Math.max(40, Math.round((elem.imageWidth || 300) * factor)),
+      imageHeight: Math.max(40, Math.round((elem.imageHeight || 200) * factor)),
+    };
+  }
+  return { ...elem, points: scaledPts };
 }
 
 export function getDefaultInkForPaper(style: PaperStyle, customBgColor?: string): string {

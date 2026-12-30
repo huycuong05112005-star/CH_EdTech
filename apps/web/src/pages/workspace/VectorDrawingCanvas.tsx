@@ -13,6 +13,7 @@ import {
   BezierPathObject,
   ShapeObject,
   ImageOverlayObject,
+  TextObject,
 } from '../../core/drawing/types';
 import {
   smoothStrokePoints,
@@ -33,6 +34,7 @@ import {
   Upload,
   Lock,
   Unlock,
+  Copy,
 } from 'lucide-react';
 import { Smart3DReconstructionModal } from '../../components/workspace/Smart3DReconstructionModal';
 import { extractShapesFromImageFile } from '../../core/modeling3d/ImageSketchExtractor';
@@ -84,7 +86,8 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
   const isPointerDownRef = useRef(false);
   const currentPointsRef = useRef<PathPoint[]>([]);
   const startPointerRef = useRef<Vector2D>({ x: 0, y: 0 });
-  const activeDragModeRef = useRef<'none' | 'draw' | 'pan' | 'move_object' | 'move_node' | 'move_handle' | 'move_polygon_vertex' | 'shape_preview' | 'erase'>('none');
+  const activeDragModeRef = useRef<'none' | 'draw' | 'pan' | 'marquee' | 'move_object' | 'move_node' | 'move_handle' | 'move_polygon_vertex' | 'shape_preview' | 'erase'>('none');
+  const marqueeBoxRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const draggedNodeRef = useRef<{ objectId: string; nodeId: string; handle: 'anchor' | 'in' | 'out' } | null>(null);
   const draggedVertexRef = useRef<{ objectId: string; vertexIndex: number } | null>(null);
   const lastPointerClientRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -96,8 +99,10 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
   const isDirtyRef = useRef(true);
   const coordHudRef = useRef<HTMLDivElement>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const textOpenedAtRef = useRef<number>(0);
   const [isSmart3DModalOpen, setIsSmart3DModalOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string; editingId?: string } | null>(null);
 
   const markDirty = useCallback(() => {
     isDirtyRef.current = true;
@@ -495,12 +500,15 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       } else if (obj.type === 'text') {
         ctx.save();
         ctx.globalAlpha = 1;
-        const fSize = obj.fontSize || 15;
+        const fSize = obj.fontSize || 16;
         ctx.font = `${obj.fontWeight || 'bold'} ${fSize}px ${obj.fontFamily || 'Inter, sans-serif'}`;
         ctx.fillStyle = effectiveDark && (obj.fillColor === '#0f172a' || !obj.fillColor) ? '#f8fafc' : (obj.fillColor || '#0f172a');
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        ctx.fillText(obj.text, obj.transform.x, obj.transform.y);
+        const lines = (obj.text || '').split('\n');
+        lines.forEach((ln, li) => {
+          ctx.fillText(ln, obj.transform.x, obj.transform.y + li * (fSize + 6));
+        });
         ctx.restore();
       }
 
@@ -797,6 +805,23 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       }
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // 8b. Render Marquee Box Selection overlay
+    if (activeDragModeRef.current === 'marquee' && marqueeBoxRef.current) {
+      const mb = marqueeBoxRef.current;
+      const rx = Math.min(mb.x1, mb.x2);
+      const ry = Math.min(mb.y1, mb.y2);
+      const rw = Math.abs(mb.x2 - mb.x1);
+      const rh = Math.abs(mb.y2 - mb.y1);
+      ctx.save();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.5 / zoom;
+      ctx.setLineDash([6 / zoom, 4 / zoom]);
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
       ctx.restore();
     }
 
@@ -1132,20 +1157,77 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
       }
 
       let clickedId: string | null = null;
-      for (const o of Object.values(document.objects)) {
+      const sortedHitCandidates = Object.values(document.objects).sort((a, b) => b.zIndex - a.zIndex);
+      for (const o of sortedHitCandidates) {
         if (hitTestObject(pos, o, 10 / zoom)) {
           clickedId = o.id;
           break;
         }
       }
-      selectObject(clickedId, e.shiftKey);
-      if (clickedId) {
+
+      if (clickedId && document.selectedIds.includes(clickedId) && !e.shiftKey) {
         activeDragModeRef.current = 'move_object';
-      } else {
-        clearSelection();
-        // Nhấp vào vùng trống khi đang ở trỏ chuột: Tự do kéo rê để di chuyển không gian vẽ (Pan canvas)
-        activeDragModeRef.current = 'pan';
+        return;
       }
+
+      if (clickedId) {
+        selectObject(clickedId, e.shiftKey);
+        activeDragModeRef.current = 'move_object';
+        return;
+      }
+
+      // Check if clicking inside unified bounding box of multi-selection to drag entire group smoothly
+      if (document.selectedIds.length > 1) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        document.selectedIds.forEach((sid) => {
+          const sobj = document.objects[sid];
+          if (!sobj) return;
+          const b = sobj.boundingBox || computeBoundingBox(sobj);
+          minX = Math.min(minX, b.minX);
+          minY = Math.min(minY, b.minY);
+          maxX = Math.max(maxX, b.maxX);
+          maxY = Math.max(maxY, b.maxY);
+        });
+        if (pos.x >= minX - 10 && pos.x <= maxX + 10 && pos.y >= minY - 10 && pos.y <= maxY + 10) {
+          activeDragModeRef.current = 'move_object';
+          return;
+        }
+      }
+
+      if (!e.shiftKey) clearSelection();
+      // Empty space drag in Select mode -> Marquee Box Selection for text & shapes (use Space+Drag or Hand tool to pan)
+      activeDragModeRef.current = 'marquee';
+      marqueeBoxRef.current = { x1: pos.x, y1: pos.y, x2: pos.x, y2: pos.y };
+      markDirty();
+      return;
+    }
+
+    // 2c. Text Tool (Click to place text or math note)
+    if (activeTool === 'text') {
+      e.preventDefault();
+      isPointerDownRef.current = false;
+      if (textDraft) {
+        if (textDraft.value.trim()) {
+          const tObj: TextObject = {
+            id: `txt_${Date.now()}`,
+            name: textDraft.value.trim().slice(0, 24),
+            layerId: document.activeLayerId,
+            visible: true,
+            locked: false,
+            zIndex: Object.keys(document.objects).length + 1,
+            type: 'text',
+            stroke: { ...stroke },
+            fillColor: stroke.color,
+            text: textDraft.value.trim(),
+            fontSize: 18,
+            fontFamily: 'Inter, system-ui, sans-serif',
+            transform: { x: textDraft.x, y: textDraft.y, scaleX: 1, scaleY: 1, rotation: 0 },
+          };
+          addObject(tObj);
+        }
+      }
+      textOpenedAtRef.current = Date.now();
+      setTextDraft({ x: pos.x, y: pos.y, value: '' });
       return;
     }
 
@@ -1261,6 +1343,14 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     markDirty();
 
     if (!isPointerDownRef.current) return;
+
+    // Marquee Box Selection drag
+    if (activeDragModeRef.current === 'marquee' && marqueeBoxRef.current) {
+      marqueeBoxRef.current.x2 = pos.x;
+      marqueeBoxRef.current.y2 = pos.y;
+      markDirty();
+      return;
+    }
 
     // Viewport Panning (Kéo di chuyển không gian vẽ mượt mà trên mọi thiết bị)
     if (activeDragModeRef.current === 'pan') {
@@ -1416,9 +1506,34 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isPointerDownRef.current) return;
     isPointerDownRef.current = false;
+
+    if (activeDragModeRef.current === 'marquee' && marqueeBoxRef.current) {
+      const mb = marqueeBoxRef.current;
+      marqueeBoxRef.current = null;
+      activeDragModeRef.current = 'none';
+      const boxMinX = Math.min(mb.x1, mb.x2);
+      const boxMaxX = Math.max(mb.x1, mb.x2);
+      const boxMinY = Math.min(mb.y1, mb.y2);
+      const boxMaxY = Math.max(mb.y1, mb.y2);
+      if (boxMaxX - boxMinX > 4 || boxMaxY - boxMinY > 4) {
+        const matchedIds: string[] = [];
+        Object.values(document.objects).forEach((obj) => {
+          if (!obj.visible || obj.locked) return;
+          const b = obj.boundingBox || computeBoundingBox(obj);
+          const overlaps =
+            b.maxX >= boxMinX && b.minX <= boxMaxX && b.maxY >= boxMinY && b.minY <= boxMaxY;
+          if (overlaps) matchedIds.push(obj.id);
+        });
+        if (matchedIds.length > 0) {
+          matchedIds.forEach((id, idx) => selectObject(id, idx > 0 || Boolean(e?.shiftKey)));
+        }
+      }
+      markDirty();
+      return;
+    }
 
     if (activeDragModeRef.current === 'erase') {
       activeDragModeRef.current = 'none';
@@ -1711,6 +1826,35 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
     }
   };
 
+  const commitVectorTextDraft = () => {
+    if (!textDraft) return;
+    const trimmed = textDraft.value.trim();
+    if (textDraft.editingId) {
+      if (trimmed) {
+        updateObject(textDraft.editingId, { text: trimmed, name: trimmed.slice(0, 24) });
+      }
+    } else if (trimmed) {
+      const tObj: TextObject = {
+        id: `txt_${Date.now()}`,
+        name: trimmed.slice(0, 24),
+        layerId: document.activeLayerId,
+        visible: true,
+        locked: false,
+        zIndex: Object.keys(document.objects).length + 1,
+        type: 'text',
+        stroke: { ...stroke },
+        fillColor: stroke.color,
+        text: trimmed,
+        fontSize: 18,
+        fontFamily: 'Inter, system-ui, sans-serif',
+        transform: { x: textDraft.x, y: textDraft.y, scaleX: 1, scaleY: 1, rotation: 0 },
+      };
+      addObject(tObj);
+      selectObject(tObj.id);
+    }
+    setTextDraft(null);
+  };
+
   const selectedSingleObj = document.selectedIds[0] ? document.objects[document.selectedIds[0]] : null;
 
   return (
@@ -1728,13 +1872,27 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
-        onDoubleClick={() => {
+        onPointerLeave={() => handlePointerUp()}
+        onDoubleClick={(e) => {
           if (activeTool === 'polyline' && polylinePointsRef.current.length >= 2) {
             commitPolyline(false);
+            return;
+          }
+          const pos = screenToWorld(e.clientX, e.clientY);
+          const hitText = Object.values(document.objects).find(
+            (o) => o.type === 'text' && hitTestObject(pos, o, 12 / zoom)
+          ) as TextObject | undefined;
+          if (hitText) {
+            setTextDraft({
+              x: hitText.transform.x,
+              y: hitText.transform.y,
+              value: hitText.text,
+              editingId: hitText.id,
+            });
           }
         }}
         onWheel={handleWheel}
+        onContextMenu={(e) => e.preventDefault()}
         className={`w-full h-full block touch-none ${
           activeTool === 'hand' || spacePressedRef.current
             ? 'cursor-grab active:cursor-grabbing'
@@ -1862,20 +2020,46 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
         </div>
       )}
 
-      {/* Quick Lock/Unlock Pill for Selected Image/PDF Background */}
-      {selectedSingleObj && selectedSingleObj.type === 'image_overlay' && (
+      {/* Quick Multi-Select / Lock Pill */}
+      {document.selectedIds.length > 0 && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-sky-500/60 shadow-xl text-xs text-slate-100">
-          <span className="text-slate-300 font-medium truncate max-w-[160px]">{selectedSingleObj.name}</span>
+          <span className="text-sky-300 font-bold">
+            {document.selectedIds.length > 1
+              ? `Đã chọn ${document.selectedIds.length} đối tượng (Kéo để di chuyển nhóm)`
+              : selectedSingleObj?.name || 'Đã chọn 1'}
+          </span>
+          {selectedSingleObj && selectedSingleObj.type === 'image_overlay' && (
+            <button
+              onClick={() => updateObject(selectedSingleObj.id, { locked: !selectedSingleObj.locked })}
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold flex items-center gap-1"
+            >
+              {selectedSingleObj.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+              <span>{selectedSingleObj.locked ? 'Mở khóa kéo' : 'Khóa làm nền'}</span>
+            </button>
+          )}
           <button
-            onClick={() => updateObject(selectedSingleObj.id, { locked: !selectedSingleObj.locked })}
-            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold flex items-center gap-1"
+            onClick={() => {
+              commitHistory();
+              document.selectedIds.forEach((sid) => {
+                const orig = document.objects[sid];
+                if (!orig || orig.locked) return;
+                const copyId = `dup_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+                addObject({
+                  ...orig,
+                  id: copyId,
+                  name: `${orig.name} (sao)`,
+                  transform: { ...orig.transform, x: orig.transform.x + 24, y: orig.transform.y + 24 },
+                });
+              });
+            }}
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold flex items-center gap-1"
           >
-            {selectedSingleObj.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
-            <span>{selectedSingleObj.locked ? 'Mở khóa kéo' : 'Khóa làm nền'}</span>
+            <Copy className="w-3 h-3" />
+            <span>Nhân bản</span>
           </button>
           <button
             onClick={() => {
-              removeObject(selectedSingleObj.id);
+              document.selectedIds.forEach((sid) => removeObject(sid));
               clearSelection();
             }}
             className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold"
@@ -1883,6 +2067,40 @@ export const VectorDrawingCanvas: React.FC<VectorDrawingCanvasProps> = ({ onOpen
             Xóa
           </button>
         </div>
+      )}
+
+      {/* Inline Click-to-Type Text Input */}
+      {textDraft && (
+        <textarea
+          autoFocus
+          rows={2}
+          value={textDraft.value}
+          onChange={(e) => setTextDraft({ ...textDraft, value: e.target.value })}
+          onBlur={(e) => {
+            if (Date.now() - textOpenedAtRef.current < 180) {
+              e.currentTarget.focus();
+              return;
+            }
+            commitVectorTextDraft();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              commitVectorTextDraft();
+            } else if (e.key === 'Escape') {
+              setTextDraft(null);
+            }
+          }}
+          placeholder="Nhập chữ / công thức (Enter xong)..."
+          style={{
+            left: Math.max(12, textDraft.x * zoom + pan.x),
+            top: Math.max(16, textDraft.y * zoom + pan.y),
+            color: isDarkHexColor(document.boardColor || (canvasBackground === 'dark' ? '#020617' : '#ffffff'))
+              ? '#ffffff'
+              : '#0f172a',
+          }}
+          className="absolute z-30 min-w-[210px] max-w-sm px-2.5 py-1.5 rounded-lg border-2 border-sky-500 bg-slate-900/90 text-sm font-medium shadow-xl focus:outline-none backdrop-blur-xs"
+        />
       )}
 
       {/* Smart 3D Reconstruction Modal */}

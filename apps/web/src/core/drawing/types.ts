@@ -28,6 +28,7 @@ export type DrawingToolType =
   | 'highlighter'      // Broad Highlighter
   | 'technical_pen'    // Constant-width Technical Pen
   | 'eraser'           // Object & Vector Stroke Eraser (E)
+  | 'text'             // Text & Math Note Tool (T)
   // Paths & Curves
   | 'bezier_pen'       // Cubic Bézier Curve Pen with Tangents
   | 'polyline'         // Connected Straight Segments
