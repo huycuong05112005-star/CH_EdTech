@@ -24,6 +24,7 @@ import { CommandPalette } from '../../components/workspace/CommandPalette';
 import { useDrawingStore } from '../../store/drawingStore';
 import { buildSolidFrom2DEntities } from '../../core/modeling3d/TrueSketchTo3D';
 import { MathCalculatorPanel } from '../../components/workspace/MathCalculatorPanel';
+import { LessonRecorderControl } from '../../components/workspace/LessonRecorderControl';
 import { Parametric3DBuilderModal } from '../../components/workspace/Parametric3DBuilderModal';
 import { QuickMathToolsBar } from '../../components/workspace/QuickMathToolsBar';
 import { PageDocumentEditor } from './PageDocumentEditor';
@@ -359,6 +360,9 @@ export const AdvancedWorkspace: React.FC = () => {
             )}
           </div>
 
+          {/* Persistent Lesson Video Recorder (never drops across tabs/pages) */}
+          <LessonRecorderControl lessonTitle={drawingDoc.title} />
+
           {/* Scientific Calculator Toggle */}
           <button
             onClick={() => setIsCalculatorOpen((prev) => !prev)}
@@ -450,7 +454,7 @@ export const AdvancedWorkspace: React.FC = () => {
         )}
 
         {/* Viewport for active mode */}
-        <div className="flex-1 relative h-full">
+        <div id="ch-workspace-viewport" className="flex-1 relative h-full">
           {mode === 'freeform-draw' && (
             <div className="relative w-full h-full flex overflow-hidden">
               <ProfessionalToolRail

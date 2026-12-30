@@ -33,7 +33,6 @@ import { extractShapesFromImageFile } from '../../core/modeling3d/ImageSketchExt
 import { importImageFile, importPdfToPages } from '../../core/whiteboard/mediaDocumentIO';
 import { BOARD_COLOR_PRESETS } from '../../core/whiteboard/notebookEngine';
 import { ImageOverlayObject } from '../../core/drawing/types';
-import { LessonRecorderControl } from './LessonRecorderControl';
 import {
   createCoordinateAxesOxyStamp,
   createRightTriangleStamp,
@@ -107,18 +106,6 @@ export const ContextualToolOptions: React.FC = () => {
   const dropdownRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const universalFileInputRef = useRef<HTMLInputElement>(null);
-  const emptyOverlayRef = useRef<HTMLCanvasElement | null>(null);
-  const vectorCanvasProxyRef = useRef<HTMLCanvasElement | null>(null);
-
-  // Sync live reference to VectorDrawingCanvas element for video recording
-  useEffect(() => {
-    const syncRef = () => {
-      vectorCanvasProxyRef.current = (window as any).__CH_VECTOR_CANVAS__ || null;
-    };
-    syncRef();
-    const id = window.setInterval(syncRef, 800);
-    return () => window.clearInterval(id);
-  }, []);
 
   const notify = (msg: string) => {
     setIoNotice(msg);
@@ -773,13 +760,6 @@ export const ContextualToolOptions: React.FC = () => {
           <Box className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           <span>Sang 3D</span>
         </button>
-
-        {/* Video Lesson Recorder */}
-        <LessonRecorderControl
-          boardCanvasRef={vectorCanvasProxyRef}
-          overlayCanvasRef={emptyOverlayRef}
-          lessonTitle={document.title || 'ban_ve_toan_hoc'}
-        />
       </div>
 
       {/* 3. RIGHT CLUSTER: Background & Board Color + Undo/Redo + Clear */}

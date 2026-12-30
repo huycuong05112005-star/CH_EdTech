@@ -41,6 +41,7 @@ import {
   Pencil,
   Lock,
   Unlock,
+  Palette,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../../store/workspaceStore';
 import { useDrawingStore } from '../../store/drawingStore';
@@ -49,7 +50,6 @@ import { recognizeSketch } from '../../core/drawing/algorithms';
 import { extractSketchGeometry, buildCustomSolidFromVertices } from '../../core/modeling3d/TrueSketchTo3D';
 import { GeometryCanvas3D } from './GeometryCanvas3D';
 import { polyhedronToGeometryDocument } from './GeometryWorkspace';
-import { LessonRecorderControl } from '../../components/workspace/LessonRecorderControl';
 import {
   WhiteboardElement,
   PaperStyle,
@@ -296,6 +296,7 @@ export const WhiteboardCanvas: React.FC = () => {
   const [showPenPopover, setShowPenPopover] = useState<boolean>(false);
   const [showOpenMenu, setShowOpenMenu] = useState<boolean>(false);
   const [showSaveMenu, setShowSaveMenu] = useState<boolean>(false);
+  const [showTopBgMenu, setShowTopBgMenu] = useState<boolean>(false);
   const [showPaperPopover, setShowPaperPopover] = useState<boolean>(false);
 
   const [showInline3D, setShowInline3D] = useState<boolean>(false);
@@ -389,6 +390,7 @@ export const WhiteboardCanvas: React.FC = () => {
   const closeMenus = () => {
     setShowOpenMenu(false);
     setShowSaveMenu(false);
+    setShowTopBgMenu(false);
     setShowPaperPopover(false);
     setIsStampsMenuOpen(false);
   };
@@ -580,9 +582,13 @@ export const WhiteboardCanvas: React.FC = () => {
     const newPage = copyCurrent
       ? {
           ...createBlankPage(activeLesson.pages.length + 1, activePage.paperStyle),
+          boardColor: activePage.boardColor,
           elements: activePage.elements.map((el) => ({ ...el, id: `${el.id}_copy_${Date.now()}` })),
         }
-      : createBlankPage(activeLesson.pages.length + 1, activePage.paperStyle);
+      : {
+          ...createBlankPage(activeLesson.pages.length + 1, activePage.paperStyle),
+          boardColor: activePage.boardColor,
+        };
 
     setUndoStack([]);
     setRedoStack([]);
@@ -661,7 +667,7 @@ export const WhiteboardCanvas: React.FC = () => {
     }));
   };
 
-  const setBoardColor = (hex?: string) => {
+  const setBoardColor = (hex?: string, applyAllPages = false) => {
     if (hex) {
       const dark = isDarkHexColor(hex);
       if (dark && color === '#0f172a') setColor('#ffffff');
@@ -673,7 +679,9 @@ export const WhiteboardCanvas: React.FC = () => {
         l.id === prev.activeLessonId
           ? {
               ...l,
-              pages: l.pages.map((p) => (p.id === l.activePageId ? { ...p, boardColor: hex } : p)),
+              pages: l.pages.map((p) =>
+                applyAllPages || p.id === l.activePageId ? { ...p, boardColor: hex } : p
+              ),
             }
           : l
       ),
@@ -1966,16 +1974,103 @@ export const WhiteboardCanvas: React.FC = () => {
             <Box className="w-3.5 h-3.5 text-amber-300" />
             <span>Sang 3D</span>
           </button>
-
-          <LessonRecorderControl
-            boardCanvasRef={canvasRef}
-            overlayCanvasRef={overlayCanvasRef}
-            lessonTitle={activeLesson.title}
-          />
         </div>
 
-        {/* Right Cluster: Undo / Redo / Clear */}
+        {/* Right Cluster: Board Color + Undo / Redo / Clear */}
         <div className="flex items-center gap-1 shrink-0">
+          <div className="relative">
+            <button
+              onClick={() => {
+                const next = !showTopBgMenu;
+                closeMenus();
+                setShowTopBgMenu(next);
+              }}
+              className={`px-2 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 border transition-colors ${
+                showTopBgMenu
+                  ? 'bg-sky-600 text-white border-sky-500'
+                  : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+              }`}
+              title="Đổi màu nền bảng & kiểu giấy"
+            >
+              <Palette className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden md:inline">Màu bảng</span>
+              <span
+                className="w-3 h-3 rounded-full border border-white/40"
+                style={{
+                  backgroundColor:
+                    activePage.boardColor || (paperStyle === 'chalkboard' ? '#0f172a' : '#ffffff'),
+                }}
+              />
+            </button>
+
+            {showTopBgMenu && (
+              <div className="absolute right-0 top-9 z-50 w-72 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-3 space-y-3 text-xs">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Đổi màu nền bảng</span>
+                    {activePage.boardColor && (
+                      <button
+                        onClick={() => setBoardColor(undefined, true)}
+                        className="text-[10px] text-sky-400 hover:underline"
+                      >
+                        Mặc định
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {BOARD_COLOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset.hex}
+                        onClick={() => setBoardColor(preset.hex, false)}
+                        style={{ backgroundColor: preset.hex }}
+                        className={`w-6 h-6 rounded-lg border-2 transition-transform ${
+                          activePage.boardColor === preset.hex
+                            ? 'border-sky-400 scale-110 ring-2 ring-sky-500/40'
+                            : 'border-slate-600 hover:scale-105'
+                        }`}
+                        title={preset.label}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={activePage.boardColor || (paperStyle === 'chalkboard' ? '#0f172a' : '#ffffff')}
+                      onChange={(e) => setBoardColor(e.target.value, false)}
+                      className="w-6 h-6 rounded cursor-pointer bg-transparent border-0"
+                      title="Chọn màu bảng tùy ý"
+                    />
+                  </div>
+                  {activeLesson.pages.length > 1 && activePage.boardColor && (
+                    <button
+                      onClick={() => setBoardColor(activePage.boardColor, true)}
+                      className="mt-2 w-full py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold text-[11px]"
+                    >
+                      Áp dụng màu này cho tất cả {activeLesson.pages.length} trang
+                    </button>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-slate-800">
+                  <div className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Kiểu giấy / Kẻ ô</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {PAPER_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        onClick={() => setPaperStyle(opt.id)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                          paperStyle === opt.id
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {opt.badge}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             onClick={handleUndo}
             disabled={undoStack.length === 0}
